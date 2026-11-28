@@ -1,3 +1,6 @@
+https://buymeacoffee.com/bloosbrock
+
+
 **Mintpaper Engine**
 
 A lightweight, interactive wallpaper engine for Linux Mint. Mintpaper Engine allows you to run HTML/JS/CSS presets or videos as your desktop wallpaper with support for multi-monitor setups, system-tray control, and real-time system stat injection.
