@@ -4,8 +4,18 @@ gi.require_version('WebKit2', '4.1')
 from gi.repository import Gtk, GLib, Gdk, WebKit2
 from pathlib import Path
 import json
+import os
+import sys
 
-from engine.base import MintpaperPlugin, MintpaperEvents
+from engine.base import MintpaperPlugin
+
+DEBUG = bool(os.environ.get("MINTPAPER_DEBUG"))
+
+# Page shim: routes all page audio through a master Web Audio gain so mute
+# and volume never touch WebKit's PipeWire stream (media.role=music, which is
+# Spotify's restore key). Read once at import: no disk I/O on preset swaps.
+_SHIM_SRC = (Path(__file__).with_name("webview_audio_shim.js")
+             .read_text(encoding="utf-8"))
 
 class WebviewPlugin(MintpaperPlugin):
     
@@ -40,6 +50,11 @@ class WebviewPlugin(MintpaperPlugin):
     def __init__(self, engine, settings):
         super().__init__(engine, settings)
         self.webview = None
+        self.is_paused = False
+        # Mirror of the last replayed volume/mute; reset on every ready so a
+        # replay sends exactly one setGain (after mute, the last hook).
+        self._vol = None
+        self._mute = None
 
     def setup(self):
         # Using self.settings to avoid the scoping bug from the fork
@@ -53,7 +68,18 @@ class WebviewPlugin(MintpaperPlugin):
             print(f"Mintpaper: WebviewPlugin failed - File not found: {file_path}")
             return False
 
-        self.webview = WebKit2.WebView()
+        # The shim runs before any page script in every frame and holds the
+        # page at gain 0 until the first replay, which makes ALLOW (autoplay
+        # with sound) safe; WebKit's default blocks all page audio.
+        ucm = WebKit2.UserContentManager()
+        ucm.add_script(WebKit2.UserScript(
+            _SHIM_SRC,
+            WebKit2.UserContentInjectedFrames.ALL_FRAMES,
+            WebKit2.UserScriptInjectionTime.START,
+            None, None))
+        policies = WebKit2.WebsitePolicies(autoplay=WebKit2.AutoplayPolicy.ALLOW)
+        self.webview = WebKit2.WebView(user_content_manager=ucm,
+                                       website_policies=policies)
         self.webview.set_background_color(Gdk.RGBA(0, 0, 0, 0))
         
         webview_settings = self.webview.get_settings()
@@ -61,106 +87,126 @@ class WebviewPlugin(MintpaperPlugin):
         webview_settings.set_enable_2d_canvas_acceleration(True)
         webview_settings.set_media_playback_allows_inline(True)
         webview_settings.set_media_playback_requires_user_gesture(False)
+        if DEBUG:
+            webview_settings.set_enable_write_console_messages_to_stdout(True)
         
-        self.engine.container.pack_start(self.webview, True, True, 0)
-        self.engine.window.show_all()
+        self.engine.attach(self, self.webview)
 
-        # Apply initial audio state
-        self.webview.set_is_muted(self.settings.get('muted', True))
-        
+        # Page audio is silent (gain 0) until the full state is replayed once
+        # the page has loaded.
+        self.webview.connect("load-changed", self._on_load_changed)
+        self.webview.connect("load-failed", self._on_load_failed)
+
         # Load the local file
         self.webview.load_uri(file_path.as_uri())
-
-        # Apply initial JS parameters once loaded
-        fps_limit = self.settings.get('fps_limit', 60)
-        volume = self.settings.get('volume', 50)
-        init_script = f"if(window.setFPS) {{ setFPS({fps_limit}); if(window.updateVolume) {{ updateVolume({volume}); }}}}"
-        GLib.timeout_add(1000, lambda: self.webview.run_javascript(init_script, None, None, None))
-
         return True
+
+    def _on_load_changed(self, webview, load_event):
+        # Every finished main-frame load (including a page reload) declares
+        # readiness, so the store replays the full effective state into it.
+        if load_event == WebKit2.LoadEvent.FINISHED and webview is self.webview:
+            # Loaded and ready only once the shim is confirmed (below).
+            # Autoplay is allowed only because the shim holds the page silent;
+            # a page without it would play at native volume and could not be
+            # muted. Check it (async) and fail closed.
+            webview.evaluate_javascript("typeof window.__mp === 'object'", -1,
+                                        None, None, None,
+                                        self._on_shim_check, None)
+
+    def _on_shim_check(self, webview, result, _data):
+        if webview is not self.webview:
+            return
+        try:
+            ok = webview.evaluate_javascript_finish(result).to_boolean()
+        except GLib.Error:
+            return  # superseded by a navigation; the next FINISHED rechecks
+        if ok:
+            # Result first: a staged plugin is committed before its replay.
+            self.mark_load_result(True)
+            if webview is self.webview:
+                self.mark_ready()
+            return
+        print("Mintpaper: WebviewPlugin failed - audio shim not active; "
+              "stopping the page", file=sys.stderr)
+        self.mark_load_result(False, "audio shim not active")
+        GLib.idle_add(self._drop_page, webview, priority=GLib.PRIORITY_DEFAULT)
+
+    def _drop_page(self, webview):
+        if webview is self.webview:
+            self.teardown()
+        return GLib.SOURCE_REMOVE
+
+    def _on_load_failed(self, webview, load_event, uri, error):
+        if webview is self.webview:
+            self.mark_load_result(False, f"{uri}: {error.message if error else 'load failed'}")
+        return False
+
+    def quiesce(self):
+        self._run_js_idle("if(window.__mp) { window.__mp.setGain(0); }")
 
     def teardown(self):
         if self.webview:
             self.webview.destroy()
             self.webview = None
 
-    def handle_event(self, event_type, data):
-        # The central router for all incoming engine commands
+    # --- APPLY_STATE hooks ---
+
+    def mark_ready(self):
+        self._vol = None
+        self._mute = None
+        super().mark_ready()
+
+    def apply_volume(self, v):
+        # Independent of mute; the master gain is the volume. The page's own
+        # volume hook is no longer called: presets wrote element volume from
+        # it, which WebKit forwards to the PipeWire stream.
+        self._vol = int(v)
+        self._push_gain()
+
+    def apply_mute(self, m):
+        # Mute is gain 0 in the page. WebKit's stream is never muted: it
+        # shares Spotify's restore key.
+        self._mute = bool(m)
+        self._push_gain()
+
+    def apply_fps(self, n):
+        self._run_js_idle(f"if(window.setFPS) {{ setFPS({int(n)}); }}")
+
+    def apply_paused(self, p):
+        self.is_paused = bool(p)
+        val = "true" if self.is_paused else "false"
+        self._run_js_idle(f"if(window.__mp) {{ window.__mp.setPaused({val}); }}")
+
+    def _push_gain(self):
+        if self._vol is None or self._mute is None:
+            return
+        g = 0.0 if self._mute else max(0, min(100, self._vol)) / 100.0
+        if DEBUG:
+            print(f"WEBVIEW gain={g} mute={int(self._mute)} vol={self._vol}",
+                  file=sys.stderr)
+        self._run_js_idle(f"if(window.__mp) {{ window.__mp.setGain({g!r}); }}")
+
+    def handle_input(self, event_type, data):
         if not self.webview:
             return
 
-        if event_type == MintpaperEvents.SET_PAUSED:
-            self._set_paused(data.get('should_pause', False))
-        elif event_type == MintpaperEvents.SET_MUTED:
-            self._set_muted(data.get('should_mute', True))
-        elif event_type == "SET_VOLUME":
-            self._set_volume(data.get('volume', 0))
-        elif event_type == "MOUSE_MOVE":
+        if event_type == "MOUSE_MOVE":
             self._on_mouse_move(data)
         elif event_type == "MOUSE_CLICK":
             self._on_mouse_click(data)
+        elif event_type == "MOUSE_LEAVE":
+            self._on_mouse_leave()
         elif event_type == "SYS_STATS":
             self._update_system_stats(data)
 
     # --- Internal Event Handlers ---
 
-    def _set_paused(self, should_pause):
-        # 1. Native WebKit Rendering Pause (if supported)
-
-        self.is_paused = should_pause
-
-        if hasattr(self.webview, 'set_is_paused'):
-            self.webview.set_is_paused(should_pause)
-
-        # 2. The Coma Script: Hijack with Callback Recovery
-        val = "true" if should_pause else "false"
-        script = f"""
-        (function() {{
-            // Wrap requestAnimationFrame on first run to capture callbacks while paused
-            if (window._mp_controlled === undefined) {{
-                window._mp_raf = window.requestAnimationFrame;
-                window._mp_is_paused = false;
-                window._mp_pending_callbacks = new Set();
-                window._mp_controlled = true;
-
-                window.requestAnimationFrame = function(callback) {{
-                    if (window._mp_is_paused) {{
-                        window._mp_pending_callbacks.add(callback);
-                        return 0;
-                    }}
-                    return window._mp_raf(callback);
-                }};
-            }}
-
-            window._mp_is_paused = {val};
-
-            if ({val}) {{
-                // PAUSE: Pause CSS animations and media elements
-                document.body.style.animationPlayState = 'paused';
-                document.querySelectorAll('video, audio').forEach(m => m.pause());
-            }} else {{
-                // RESUME: Resume CSS animations and media elements
-                document.body.style.animationPlayState = 'running';
-                document.querySelectorAll('video, audio').forEach(m => m.play());
-
-                // Restart any animation loops captured during the pause state
-                const pending = Array.from(window._mp_pending_callbacks);
-                window._mp_pending_callbacks.clear();
-                pending.forEach(cb => window._mp_raf(cb));
-            }}
-            
-            // Dispatch standard event for custom wallpaper hooks
-            window.dispatchEvent(new CustomEvent('wallpaperPause', {{ detail: {val} }}));
-        }})();
-        """
-        self.webview.run_javascript(script, None, None, None)
-
-    def _set_muted(self, should_mute):
-        self.webview.set_is_muted(should_mute)
-
-    def _set_volume(self, volume):
-        script = f"if(window.updateVolume) {{ updateVolume({volume}); }}"
-        GLib.idle_add(self.webview.run_javascript, script, None, None, None)
+    def _run_js_idle(self, script):
+        """Run page JS if the webview still exists (main thread;
+        run_javascript is async)."""
+        if self.webview:
+            self.webview.run_javascript(script, None, None, None)
+        return GLib.SOURCE_REMOVE
 
     def _on_mouse_move(self, data):
 
@@ -170,16 +216,21 @@ class WebviewPlugin(MintpaperPlugin):
         local_x = data.get('local_x', 0)
         local_y = data.get('local_y', 0)
         script = f"if(window.updateMouse) {{ window.updateMouse({local_x}, {local_y}); }}"
-        GLib.idle_add(self.webview.run_javascript, script, None, None, None)
+        self._run_js_idle(script)
 
     def _on_mouse_click(self, data):
-
-        if getattr(self, 'is_paused', False):
+        # Releases are always delivered so a pause can't leave a stuck button.
+        if getattr(self, 'is_paused', False) and data.get('clicked'):
             return
 
         val = "true" if data.get('clicked') else "false"
         script = f"if(window.updateClick) {{ window.updateClick({val}); }}"
-        GLib.idle_add(self.webview.run_javascript, script, None, None, None)
+        self._run_js_idle(script)
+
+    def _on_mouse_leave(self):
+        # Always delivered, even while paused, so hover state can't get stuck.
+        script = "if(window.mouseLeave) { window.mouseLeave(); }"
+        self._run_js_idle(script)
 
     def _update_system_stats(self, data):
         if getattr(self,'is_paused', False):
@@ -187,4 +238,4 @@ class WebviewPlugin(MintpaperPlugin):
 
         payload = json.dumps(data)
         script = f"if(window.updateStats) {{ window.updateStats({payload}); }}"
-        GLib.idle_add(self.webview.run_javascript, script, None, None, None)
+        self._run_js_idle(script)

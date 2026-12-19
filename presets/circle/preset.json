@@ -1,0 +1,19 @@
+{
+  "name": "Circle",
+  "type": "webview",
+  "entry": "circle.html",
+  "readme": "README.md",
+  "needs": [
+    "mouse",
+    "stats"
+  ],
+  "audio": true,
+  "author": "Mintpaper",
+  "version": "1.0",
+  "description": "An interactive ring that follows the pointer, reacts to clicks and shows CPU and RAM use.",
+  "tags": [
+    "interactive",
+    "stats",
+    "audio"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "Digital Clock",
+  "type": "webview",
+  "entry": "index.html",
+  "readme": "README.md",
+  "needs": [
+    "stats"
+  ],
+  "audio": false,
+  "author": "Mintpaper",
+  "version": "1.0",
+  "description": "A large digital clock with CPU and RAM readouts.",
+  "tags": [
+    "clock",
+    "stats"
+  ]
+}

@@ -46,6 +46,11 @@ window.updateClick = (isPressed) => {
     // Logic for click-to-animate or interaction
 };
 
+// Optional: the cursor left this monitor (no more updateMouse calls until it returns)
+window.mouseLeave = () => {
+    // Reset hover/eye-tracking state
+};
+
 **Hardware Integration**
 
 Real-time system statistics are pushed to the wallpaper every 2 seconds. This allows for reactive elements based on PC performance.
@@ -53,9 +58,14 @@ JavaScript
 
 window.updateStats = (stats) => {
     // Available data:
-    // stats.cpu (Percentage)
-    // stats.ram (Percentage)
-    // stats.disk (Percentage)
+    // stats.cpu       (system CPU, percent)
+    // stats.ram       (system RAM in use, percent)
+    // stats.ram_total (system RAM, bytes)
+    // stats.gpu       (GPU busy, percent; only with the "GPU stats" module on)
+    // stats.vram      (VRAM in use, percent; only with the "GPU stats" module on)
 };
+// Stats arrive every 2 s while the "System stats" module is on
+// (Editor -> Modules). The editor's "Mintpaper status" section shows what
+// Mintpaper itself is using.
 
 
