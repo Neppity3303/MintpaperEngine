@@ -4,14 +4,14 @@ Wnck window/screen signals feed a short coalescing timeout; each recompute
 reads cached Wnck state in-process (no subprocesses) and computes, per monitor,
 the union of visible windows over the monitor's work area:
 
-  coverage > 1%   -> SET_MUTED  should_mute=True
-  coverage >= 99% -> SET_PAUSED should_pause=True
+  coverage > 1%   -> occluded_mute=True
+  coverage >= 99% -> paused=True
 
-Events are edge-triggered and sent to engines whose mon['id'] is the GDK
-monitor index (connector matching arrives with config v2).
-
-Known gap until the StateStore lands: the tracker's SET_MUTED also overrides
-the user's own mute setting when a monitor becomes uncovered.
+Results are written to the StateStore's runtime layer, keyed by connector.
+The store dedupes and derives the effective state, so occlusion never
+touches the user's own mute. GDK monitor indices are used only to query
+Gdk.Monitor work areas; the index -> connector map is frozen at startup and
+validated on monitor changes (hotplug isn't handled yet).
 """
 
 import os
@@ -22,7 +22,6 @@ import gi
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, GLib
 
-from engine.base import MintpaperEvents
 from engine import coverage
 
 try:
@@ -57,9 +56,18 @@ def _log(msg):
 
 
 class MintpaperTracker:
-    def __init__(self, engines=None):
+    def __init__(self, engines=None, store=None):
         self.engines = engines if engines is not None else []
-        self.monitors = []          # [{"id", "scale", "was_paused", "was_muted"}]
+        self.store = store
+        # Frozen at startup: GDK index -> connector, and the logical rect the
+        # index had then (validity check only, never identity).
+        self._targets = {e.mon['id']: e.mon['connector'] for e in self.engines}
+        self._target_rects = {
+            e.mon['id']: (e.mon['geometry']['x'], e.mon['geometry']['y'],
+                          e.mon['geometry']['w'], e.mon['geometry']['h'])
+            for e in self.engines}
+        self._frozen = False
+        self.monitors = []          # [{"id"}] for GDK indices that have an engine
         self._screen = None
         self._display = None
         self._own_gtk_windows = []
@@ -187,17 +195,28 @@ class MintpaperTracker:
 
     def _refresh_monitors(self):
         display = Gdk.Display.get_default()
-        old = {m["id"]: m for m in self.monitors}
         self.monitors = []
         if display is None:
             return
+        live = {}
         for i in range(display.get_n_monitors()):
-            prev = old.get(i, {})
-            self.monitors.append({
-                "id": i,
-                "was_paused": prev.get("was_paused", False),
-                "was_muted": prev.get("was_muted", False),
-            })
+            mon = display.get_monitor(i)
+            if mon is None:
+                continue
+            g = mon.get_geometry()
+            live[i] = (g.x, g.y, g.width, g.height)
+        valid = coverage.index_map_valid(self._target_rects, live)
+        if not valid and not self._frozen:
+            _log("occlusion frozen: monitor layout changed (hotplug isn't handled yet)")
+            # Never leave a wallpaper silenced or paused by stale occlusion:
+            # while frozen, every monitor plays as the user configured.
+            if self.store is not None:
+                for conn in self._targets.values():
+                    self.store.set_runtime(conn, occluded_mute=False, paused=False)
+        elif valid and self._frozen:
+            _log("occlusion resumed: monitor layout matches startup again")
+        self._frozen = not valid
+        self.monitors = [{"id": i} for i in sorted(self._targets) if i in live]
 
     def _attach(self, w):
         if w in self._window_handlers:
@@ -269,7 +288,7 @@ class MintpaperTracker:
         return GLib.SOURCE_REMOVE
 
     def _recompute_inner(self):
-        if not self._started or not self.engines:
+        if not self._started or not self.engines or self._frozen:
             return
         screen = self._screen
         active_ws = screen.get_active_workspace()
@@ -348,20 +367,13 @@ class MintpaperTracker:
         return GLib.SOURCE_REMOVE
 
     def _dispatch(self, m, covered, usable, should_mute, should_pause):
-        changed = False
-        if should_pause != m["was_paused"]:
-            m["was_paused"] = should_pause
-            self._emit(m["id"], MintpaperEvents.SET_PAUSED, {"should_pause": should_pause})
-            changed = True
-        if should_mute != m["was_muted"]:
-            m["was_muted"] = should_mute
-            self._emit(m["id"], MintpaperEvents.SET_MUTED, {"should_mute": should_mute})
-            changed = True
+        if self._frozen or self.store is None:
+            return
+        conn = self._targets.get(m["id"])
+        if conn is None:
+            return
+        changed = self.store.set_runtime(conn, occluded_mute=bool(should_mute),
+                                         paused=bool(should_pause))
         if changed and DEBUG:
-            _log(f"TRACKER mon={m['id']} cov={covered}/{usable} "
-                 f"mute={should_mute} pause={should_pause} t={time.monotonic():.3f}")
-
-    def _emit(self, mon_id, event, data):
-        for engine in self.engines:
-            if engine.mon.get('id') == mon_id:
-                engine.handle_event(event, data)
+            _log(f"TRACKER mon={m['id']} conn={conn} cov={covered}/{usable} "
+                 f"mute={int(should_mute)} pause={int(should_pause)} t={time.monotonic():.3f}")

@@ -1,6 +1,5 @@
 import os
 import gi
-import json
 gi.require_version('Gtk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
 from gi.repository import Gtk, GLib
@@ -10,10 +9,15 @@ import sys
 from pynput import mouse
 import psutil
 from pathlib import Path
+from datetime import datetime, timezone
 import fcntl
 
 from engine.window import MintpaperEngine
-from engine.display import sync_config
+from engine.display import probe_monitors
+from engine.config import (backup_file, config_paths, existing_backup, load_config,
+                           needs_backup, prepare_config, to_engine_monitors)
+from engine.state import StateStore
+from engine.config_writer import ConfigWriter
 from engine.input import LatestValueSlot, PointerRouter
 from engine.tracker import MintpaperTracker
 from plugins.webview import WebviewPlugin
@@ -55,36 +59,20 @@ class MintpaperApp:
             print(f"Warning: failed to acquire single-instance lock: {e}", file=sys.stderr)
 
     def __init__(self):
-        self.config = sync_config()
+        self._load_config()
+        debug_log = ((lambda msg: print(msg, file=sys.stderr))
+                     if os.environ.get("MINTPAPER_DEBUG") else None)
+        # Single source of truth: persisted (cfg) / runtime / effective state.
+        self.store = StateStore(self.cfg, persist=self.writer.schedule, log=debug_log)
         self.engines = []
-        
+
         for mon_data in self.config.get('monitors', []):
-            engine = MintpaperEngine(mon_data)
-            
-            file_path = mon_data.get("active_preset_path", "")
-            ext = file_path.lower().split('.')[-1] if file_path else ""
-
-            if ext == 'mp4':
-                settings = {
-                    "video_path": file_path,
-                    "muted": mon_data.get("is_muted", True),
-                    "volume": mon_data.get("volume", 50),
-                    "fps_limit": mon_data.get("fps_limit", 60)
-                }
-                engine.load_plugin(Mp4Plugin, settings)
-            elif ext == 'html':
-                settings = {
-                    "html_path": file_path,
-                    "muted": mon_data.get("is_muted", True),
-                    "volume": mon_data.get("volume", 50),
-                    "fps_limit": mon_data.get("fps_limit", 60)
-                }
-                engine.load_plugin(WebviewPlugin, settings)
-
+            engine = MintpaperEngine(mon_data, self.store)
+            self._load_path(engine, self.store.get_user(engine.connector, 'active_preset_path'))
             self.engines.append(engine)
 
         # Event-driven occlusion tracking (libwnck); no polling timer.
-        self.tracker = MintpaperTracker(self.engines)
+        self.tracker = MintpaperTracker(self.engines, self.store)
         self.tracker.start()
 
         self._quitting = False
@@ -106,32 +94,70 @@ class MintpaperApp:
         self.setup_tray()
 
 
+    def _load_config(self):
+        """Startup config load. The only blocking config I/O outside
+        quit: it runs before Gtk.main(). Later writes go through ConfigWriter."""
+        infos = probe_monitors()
+        new_path, legacy_path = config_paths(os.environ)
+        res = load_config(new_path, legacy_path)
+        now = datetime.now(timezone.utc)
+
+        readonly = res.kind == "future"
+        if needs_backup(res):
+            try:
+                bak = existing_backup(res.source, new_path.parent)
+                if bak is None:
+                    bak = backup_file(res.source, new_path.parent, now)
+                    print(f"CONFIG backed up {res.source} to {bak}", file=sys.stderr)
+                else:
+                    print(f"CONFIG {res.source} already backed up as {bak}", file=sys.stderr)
+            except OSError as e:
+                print(f"CONFIG backup of {res.source} failed: {e}", file=sys.stderr)
+                if res.source == new_path:
+                    # Never overwrite a file we could not back up.
+                    readonly = True
+
+        self.cfg, notes = prepare_config(res, infos, now)
+        for note in notes:
+            print(f"CONFIG {note}", file=sys.stderr)
+        if readonly:
+            print(f"CONFIG {new_path} is read-only for this session; changes will not be saved",
+                  file=sys.stderr)
+
+        self.writer = ConfigWriter(new_path, readonly=readonly)
+        self.writer.schedule(self.cfg)
+        # Runtime view: one v1-shaped dict per engine, paired by index.
+        self.config = {"monitors": to_engine_monitors(self.cfg, infos)}
+
+    @staticmethod
+    def plugin_for_path(path):
+        """(plugin class, settings) for a preset path, or None. Settings carry
+        the path only; audio/fps/pause state arrives via APPLY_STATE."""
+        ext = path.lower().rsplit('.', 1)[-1] if isinstance(path, str) and '.' in path else ""
+        if ext == 'mp4':
+            return Mp4Plugin, {"video_path": path}
+        if ext == 'html':
+            return WebviewPlugin, {"html_path": path}
+        return None
+
+    def _load_path(self, engine, path):
+        choice = self.plugin_for_path(path)
+        if choice is None:
+            print(f"Mintpaper: no plugin for preset {path!r} on {engine.connector}", file=sys.stderr)
+            return False
+        cls, settings = choice
+        return engine.load_plugin(cls, settings)
+
     def load_preset_to_monitor(self, mon_idx, file_path):
         print(f"Engine: Routing {file_path} to Monitor {mon_idx}")
-
-        self.config['monitors'][mon_idx]['active_preset_path'] = file_path
-
-        with open('config.json', 'w') as f:
-            json.dump(self.config, f, indent=4)
-
-        ext = file_path.lower().split('.')[-1]
-
-        if ext == 'mp4':
-            settings = {
-                "video_path": file_path,
-                "muted": self.config['monitors'][mon_idx].get("is_muted", True),
-                "volume": self.config['monitors'][mon_idx].get("volume", 50),
-                "fps_limit": self.config['monitors'][mon_idx].get("fps_limit", 60)
-            }
-            self.engines[mon_idx].load_plugin(Mp4Plugin, settings)
-        elif ext == 'html':
-            settings = {
-                "html_path": file_path,
-                "muted": self.config['monitors'][mon_idx].get("is_muted", True),
-                "volume": self.config['monitors'][mon_idx].get("volume", 50),
-                "fps_limit": self.config['monitors'][mon_idx].get("fps_limit", 60)
-            }
-            self.engines[mon_idx].load_plugin(WebviewPlugin, settings)
+        engine = self.engines[mon_idx]
+        conn = engine.connector
+        # Known gap until P5: the path is committed before the plugin loads.
+        if not self.store.set_user(conn, 'active_preset_path', file_path) \
+                and self.store.get_user(conn, 'active_preset_path') != file_path:
+            print(f"CONFIG preset path rejected, not loading: {file_path!r}", file=sys.stderr)
+            return
+        self._load_path(engine, file_path)
 
     def setup_tray(self):
 
@@ -219,6 +245,11 @@ class MintpaperApp:
             return GLib.SOURCE_REMOVE
         self._quitting = True
 
+        # Stop state delivery, then persist unsaved settings before anything
+        # is torn down.
+        self.store.close()
+        self.writer.flush_now()
+
         if hasattr(self, 'mouse_listener'):
             self.mouse_listener.stop()
 
@@ -228,6 +259,7 @@ class MintpaperApp:
             try:
                 if engine.plugin:
                     engine.plugin.teardown()
+                engine.close()
                 engine.window.destroy()
             except Exception as e:
                 print(f"Mintpaper: error tearing down engine: {e}", file=sys.stderr)

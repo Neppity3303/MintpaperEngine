@@ -29,7 +29,7 @@ cd "$DIR_PATH" || exit
 rm -rf venv
 python3 -m venv --system-site-packages venv
 source venv/bin/activate
-pip install psutil pynput python-mpv
+pip install psutil pynput python-mpv python-xlib
 
 echo "Step 4: Creating the robust launch wrapper..."
 # Replaced the old generation block with our dynamic, terminal-friendly launch script

@@ -2,6 +2,9 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk
 from pathlib import Path
+import sys
+
+from engine.state import BLUEPRINT_TO_USER
 
 class MintpaperEditor(Gtk.Window):
     def __init__(self, app_ref):
@@ -23,7 +26,7 @@ class MintpaperEditor(Gtk.Window):
         self.mon_combo = Gtk.ComboBoxText()
         for i, engine in enumerate(self.app_ref.engines):
             geo = engine.mon.get('geometry', {})
-            self.mon_combo.append_text(f"Monitor {i} ({geo.get('w', 0)}x{geo.get('h', 0)})")
+            self.mon_combo.append_text(f"{engine.connector} ({geo.get('w', 0)}x{geo.get('h', 0)})")
             
         self.mon_combo.set_active(0)
         self.mon_combo.connect("changed", self.on_monitor_changed)
@@ -86,7 +89,7 @@ class MintpaperEditor(Gtk.Window):
         plugin = engine.plugin
         
         # Sync the file picker text to match this monitor's current wallpaper
-        current_path = engine.mon.get("active_preset_path", "")
+        current_path = self.app_ref.store.get_user(engine.connector, "active_preset_path")
         if current_path:
             self.preset_chooser.set_filename(str(Path(current_path).absolute()))
             
@@ -131,7 +134,7 @@ class MintpaperEditor(Gtk.Window):
         upper = settings_info.get('upper', 100)
         prop_name = item.get('property')
         
-        current_val = plugin.settings.get(prop_name, lower)
+        current_val = self._user_value(plugin, prop_name, item.get('default', lower))
         
         scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lower, upper, 1)
         scale.set_value(current_val)
@@ -150,8 +153,8 @@ class MintpaperEditor(Gtk.Window):
         muted_prop = props[0]
         vol_prop = props[1]
         
-        is_muted = plugin.settings.get(muted_prop, defaults[0])
-        volume = plugin.settings.get(vol_prop, defaults[1])
+        is_muted = self._user_value(plugin, muted_prop, defaults[0])
+        volume = self._user_value(plugin, vol_prop, defaults[1])
         
         # Checkbox for mute
         cb_settings = item.get('checkbox_settings', {})
@@ -187,21 +190,37 @@ class MintpaperEditor(Gtk.Window):
         box.pack_start(chooser, False, False, 0)
         return box
 
-    # --- Event Dispatchers to Plugins ---
-    
+    # --- Store reads/writes (the editor's only write path) ---
+
+    def _user_value(self, plugin, prop_name, default):
+        key = BLUEPRINT_TO_USER.get(prop_name)
+        if key is None:
+            return default
+        try:
+            return self.app_ref.store.get_user(plugin.engine.connector, key)
+        except KeyError:
+            return default
+
+    def _set_user(self, plugin, prop_name, value):
+        key = BLUEPRINT_TO_USER.get(prop_name)
+        if key is None:
+            print(f"Mintpaper: editor property {prop_name!r} has no store key; ignored",
+                  file=sys.stderr)
+            return
+        # Connector resolved at event time from the plugin's engine.
+        self.app_ref.store.set_user(plugin.engine.connector, key, value)
+
     def on_slider_changed(self, plugin, prop_name, value):
-        plugin.settings[prop_name] = int(value)
-        if prop_name == 'fps_limit':
-            plugin.engine.handle_event("SET_FPS", {"fps": int(value)})
+        # Gtk.Scale reports fractional floats mid-drag; store keys are ints.
+        self._set_user(plugin, prop_name, int(round(value)))
 
     def on_mute_toggled(self, plugin, prop_name, is_active):
-        plugin.settings[prop_name] = is_active
-        plugin.engine.handle_event("SET_MUTED", {"should_mute": is_active})
+        self._set_user(plugin, prop_name, bool(is_active))
 
     def on_volume_changed(self, plugin, prop_name, value):
-        plugin.settings[prop_name] = int(value)
-        plugin.engine.handle_event("SET_VOLUME", {"volume": int(value)})
+        self._set_user(plugin, prop_name, int(round(value)))
 
     def on_file_changed(self, plugin, prop_name, file_path):
+        # FILE_PATH controls are unpersisted until P5/P7.
         if file_path:
             plugin.settings[prop_name] = file_path

@@ -84,3 +84,11 @@ def coverage(bounds, wins, docks=()):
     """Covered fraction of the usable area, for logging."""
     covered, usable = covered_area(bounds, wins, docks)
     return covered / usable if usable > 0 else 0.0
+
+
+def index_map_valid(target_rects, live_rects):
+    """True when every GDK index that has an engine still exists with the
+    same logical (x, y, w, h). Monitors without an engine are ignored. This
+    validates the startup index -> connector map; it is never used to
+    re-derive identity from geometry."""
+    return all(live_rects.get(i) == r for i, r in target_rects.items())

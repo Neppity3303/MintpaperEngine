@@ -1,10 +1,15 @@
+import os
+import sys
+
 import gi
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk
+from gi.repository import Gtk, GLib
 from pathlib import Path
 import mpv
 
-from engine.base import MintpaperPlugin, MintpaperEvents
+from engine.base import MintpaperPlugin
+
+DEBUG = bool(os.environ.get("MINTPAPER_DEBUG"))
 
 class Mp4Plugin(MintpaperPlugin):
     
@@ -59,37 +64,67 @@ class Mp4Plugin(MintpaperPlugin):
     def _on_realize(self, widget):
         # Grab the X11 Window ID
         xid = widget.get_window().get_xid()
-        
-        # Initialize MPV and tell it to render directly to our GTK widget's XID
-        self.player = mpv.MPV(wid=str(xid), loop="inf", hwdec="auto")
-        
-        # Apply initial settings
-        self.player.mute = self.settings.get('muted', True)
-        self.player.volume = self.settings.get('volume', 50)
-        
+
+        # Start safe (muted, paused, silent) as init options -- no synchronous
+        # property writes on the main thread. The first APPLY_STATE (replayed
+        # by the store on mark_ready) converges to the effective state.
+        self.player = mpv.MPV(wid=str(xid), loop="inf", hwdec="auto",
+                              mute="yes", pause="yes", volume=0)
+        self.player.register_event_callback(self._mpv_event)
+
         # Start playback
         file_path = Path(self.settings.get('video_path', '')).absolute()
         self.player.play(str(file_path))
+        self.mark_ready()
+
+    def _mpv_event(self, event):
+        # mpv's event thread: hop to the main loop before touching anything.
+        try:
+            eid = event.event_id.value
+            if eid == mpv.MpvEventID.FILE_LOADED:
+                result = (True, "")
+            elif eid == mpv.MpvEventID.END_FILE:
+                data = event.data
+                if data is None or data.reason != mpv.MpvEventEndFile.ERROR:
+                    return
+                result = (False, f"mpv end-file error {data.error}")
+            else:
+                return
+        except Exception:
+            return
+        GLib.idle_add(self._report_load, self.token, *result,
+                      priority=GLib.PRIORITY_DEFAULT)
+
+    def _report_load(self, token, ok, reason):
+        if self.player is not None and token == self.token:
+            self.mark_load_result(ok, reason)
+        return GLib.SOURCE_REMOVE
 
     def teardown(self):
         if self.player:
-            self.player.terminate()
-            self.player = None
+            player, self.player = self.player, None
+            try:
+                player.unregister_event_callback(self._mpv_event)
+            except Exception:
+                pass
+            player.terminate()
         if self.video_widget:
             self.video_widget.destroy()
             self.video_widget = None
 
-    def handle_event(self, event_type, data):
-        # If the player hasn't initialized yet, drop the event
-        if not self.player:
-            return
+    # --- APPLY_STATE hooks (the engine only delivers after mark_ready) ---
 
-        if event_type == MintpaperEvents.SET_PAUSED:
-            self._set_async('pause', bool(data.get('should_pause', False)))
-        elif event_type == MintpaperEvents.SET_MUTED:
-            self._set_async('mute', bool(data.get('should_mute', True)))
-        elif event_type == "SET_VOLUME":
-            self._set_async('volume', data.get('volume', 50))
+    def apply_volume(self, v):
+        self._set_async('volume', v)
+
+    def apply_fps(self, n):
+        pass  # mpv frame limiting is deferred; fps_limit is webview-only for now
+
+    def apply_paused(self, p):
+        self._set_async('pause', bool(p))
+
+    def apply_mute(self, m):
+        self._set_async('mute', bool(m))
 
     def _set_async(self, name, value):
         """Set an mpv property without blocking the GTK main loop.
@@ -104,5 +139,7 @@ class Mp4Plugin(MintpaperPlugin):
             elif name == 'volume':
                 value = max(0, min(100, int(value)))
             player.command_async('set', name, str(value))
+            if DEBUG:
+                print(f"MP4 set {name}={value}", file=sys.stderr)
         except Exception as e:
             print(f"Mintpaper: Mp4Plugin failed to set {name}: {e}")

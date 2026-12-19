@@ -4,8 +4,12 @@ gi.require_version('WebKit2', '4.1')
 from gi.repository import Gtk, GLib, Gdk, WebKit2
 from pathlib import Path
 import json
+import os
+import sys
 
-from engine.base import MintpaperPlugin, MintpaperEvents
+from engine.base import MintpaperPlugin
+
+DEBUG = bool(os.environ.get("MINTPAPER_DEBUG"))
 
 class WebviewPlugin(MintpaperPlugin):
     
@@ -40,6 +44,8 @@ class WebviewPlugin(MintpaperPlugin):
     def __init__(self, engine, settings):
         super().__init__(engine, settings)
         self.webview = None
+        self.is_paused = False
+        self._wk_muted = False  # WebKit's default; apply_mute dedupes against it
 
     def setup(self):
         # Using self.settings to avoid the scoping bug from the fork
@@ -65,37 +71,62 @@ class WebviewPlugin(MintpaperPlugin):
         self.engine.container.pack_start(self.webview, True, True, 0)
         self.engine.window.show_all()
 
-        # Apply initial audio state
-        self.webview.set_is_muted(self.settings.get('muted', True))
-        
+        # Mute is correct before any page audio can start; the rest of the
+        # state (paused, volume, fps) is replayed once the page has loaded.
+        self.apply_mute(bool(self.initial_state.get("mute", True)))
+        self.webview.connect("load-changed", self._on_load_changed)
+        self.webview.connect("load-failed", self._on_load_failed)
+
         # Load the local file
         self.webview.load_uri(file_path.as_uri())
-
-        # Apply initial JS parameters once loaded
-        fps_limit = self.settings.get('fps_limit', 60)
-        volume = self.settings.get('volume', 50)
-        init_script = f"if(window.setFPS) {{ setFPS({fps_limit}); if(window.updateVolume) {{ updateVolume({volume}); }}}}"
-        GLib.timeout_add(1000, self._run_js_idle, init_script)
-
         return True
+
+    def _on_load_changed(self, webview, load_event):
+        # Every finished main-frame load (including a page reload) declares
+        # readiness, so the store replays the full effective state into it.
+        if load_event == WebKit2.LoadEvent.FINISHED and webview is self.webview:
+            self.mark_load_result(True)
+            self.mark_ready()
+
+    def _on_load_failed(self, webview, load_event, uri, error):
+        if webview is self.webview:
+            self.mark_load_result(False, f"{uri}: {error.message if error else 'load failed'}")
+        return False
 
     def teardown(self):
         if self.webview:
             self.webview.destroy()
             self.webview = None
 
-    def handle_event(self, event_type, data):
-        # The central router for all incoming engine commands
+    # --- APPLY_STATE hooks ---
+
+    def apply_mute(self, m):
+        # P3: replace body with gain shim (Web Audio GainNode, never
+        # muting the WebKit stream -- it collides with Spotify's restore key).
+        m = bool(m)
+        if self.webview is None or m == self._wk_muted:
+            return
+        self.webview.set_is_muted(m)
+        self._wk_muted = m
+        if DEBUG:
+            print(f"WEBVIEW set_is_muted({m})", file=sys.stderr)
+
+    def apply_volume(self, v):
+        # Independent of mute: never sent as 0 to stand in for muting.
+        self._run_js_idle(f"if(window.updateVolume) {{ updateVolume({int(v)}); }}")
+
+    def apply_fps(self, n):
+        self._run_js_idle(f"if(window.setFPS) {{ setFPS({int(n)}); }}")
+
+    def apply_paused(self, p):
+        if self.webview is not None:
+            self._set_paused(bool(p))
+
+    def handle_input(self, event_type, data):
         if not self.webview:
             return
 
-        if event_type == MintpaperEvents.SET_PAUSED:
-            self._set_paused(data.get('should_pause', False))
-        elif event_type == MintpaperEvents.SET_MUTED:
-            self._set_muted(data.get('should_mute', True))
-        elif event_type == "SET_VOLUME":
-            self._set_volume(data.get('volume', 0))
-        elif event_type == "MOUSE_MOVE":
+        if event_type == "MOUSE_MOVE":
             self._on_mouse_move(data)
         elif event_type == "MOUSE_CLICK":
             self._on_mouse_click(data)
@@ -107,10 +138,8 @@ class WebviewPlugin(MintpaperPlugin):
     # --- Internal Event Handlers ---
 
     def _run_js_idle(self, script):
-        """Run page JS if the webview still exists. Called directly from
-        handle_event (already on the main thread; run_javascript is async) and
-        as the target of the delayed init timer, by which time the webview may
-        have been torn down."""
+        """Run page JS if the webview still exists (main thread;
+        run_javascript is async)."""
         if self.webview:
             self.webview.run_javascript(script, None, None, None)
         return GLib.SOURCE_REMOVE
@@ -165,13 +194,6 @@ class WebviewPlugin(MintpaperPlugin):
         }})();
         """
         self.webview.run_javascript(script, None, None, None)
-
-    def _set_muted(self, should_mute):
-        self.webview.set_is_muted(should_mute)
-
-    def _set_volume(self, volume):
-        script = f"if(window.updateVolume) {{ updateVolume({volume}); }}"
-        self._run_js_idle(script)
 
     def _on_mouse_move(self, data):
 
