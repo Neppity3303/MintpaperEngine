@@ -10,6 +10,7 @@ from gi.repository import GLib, GObject, Gtk, Pango
 
 from engine import presets as P
 from engine.editor_logic import badge_for, filter_presets
+from ui.snapshotter import Snapshotter
 
 ROW_W, ROW_H = 96, 54
 
@@ -46,7 +47,21 @@ class PresetSidebar(Gtk.Box):
         self.refresh_btn.set_tooltip_text("Look for new presets")
         self.refresh_btn.connect("clicked", lambda *_: self.refresh())
         top.pack_start(self.refresh_btn, False, False, 0)
+        self.thumb_btn = Gtk.Button.new_from_icon_name("camera-photo-symbolic", Gtk.IconSize.BUTTON)
+        self.thumb_btn.set_tooltip_text("Look for new presets and make thumbnails "
+                                        "for any that don't have one")
+        self.thumb_btn.connect("clicked", lambda *_: self.make_thumbnails())
+        top.pack_start(self.thumb_btn, False, False, 0)
         self.pack_start(top, False, False, 0)
+
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_line_wrap(True)
+        self.status.get_style_context().add_class("dim-label")
+        self.status.set_no_show_all(True)
+        self.pack_start(self.status, False, False, 0)
+        self._snap = Snapshotter()
+        self._scanning = False
+        self._after_discover = None
 
         self.spinner = Gtk.Spinner()
         self.spinner.set_no_show_all(True)
@@ -77,11 +92,13 @@ class PresetSidebar(Gtk.Box):
 
     # --- discovery ----------------------------------------------------------
 
-    def refresh(self):
+    def refresh(self, then=None):
         if self._busy:
             return
         self._busy = True
+        self._after_discover = then
         self.refresh_btn.set_sensitive(False)
+        self.thumb_btn.set_sensitive(False)
         self.spinner.show()
         self.spinner.start()
         roots = self.app.preset_roots
@@ -100,6 +117,7 @@ class PresetSidebar(Gtk.Box):
     def _discovered(self, d):
         self._busy = False
         self.refresh_btn.set_sensitive(True)
+        self.thumb_btn.set_sensitive(not self._scanning)
         self.spinner.stop()
         self.spinner.hide()
         if self._log:
@@ -111,7 +129,58 @@ class PresetSidebar(Gtk.Box):
                        if k in self._active and k not in found}
         self._rebuild(d.presets)
         self.emit("catalog-changed")
+        then, self._after_discover = self._after_discover, None
+        if then is not None:
+            then()
         return GLib.SOURCE_REMOVE
+
+    # --- thumbnail scan ------------------------------------------------------
+
+    def _say(self, text):
+        self.status.set_text(text)
+        self.status.set_visible(bool(text))
+
+    def make_thumbnails(self):
+        """Rediscover, then snapshot every web preset that has no image."""
+        if self._busy or self._scanning:
+            return
+        self._scanning = True
+        self.thumb_btn.set_sensitive(False)
+        self._say("Looking for presets without thumbnails…")
+        self.refresh(then=lambda: self.thumbs.missing(self._order_presets(), self._snap_missing))
+
+    def _snap_missing(self, need):
+        if not need:
+            self._say("Every preset has a thumbnail.")
+            self._scanning = False
+            self.thumb_btn.set_sensitive(True)
+            return
+        self.refresh_btn.set_sensitive(False)
+        saved = []
+
+        def shot(p, pb):
+            if pb is not None:
+                self.thumbs.save_snapshot(p, pb, lambda ok, p=p: ok and saved.append(p.id))
+
+        def progress(i, n, p):
+            self._say(f"Making thumbnails {i}/{n}: {p.name}…")
+
+        def done(count):
+            # Saves are queued on the thumbnail worker after the last shot;
+            # rebuild once they have landed.
+            self.thumbs.missing([], lambda _x: finish(count))
+
+        def finish(count):
+            failed = len(need) - len(saved)
+            msg = f"Made {len(saved)} thumbnail{'s' if len(saved) != 1 else ''}."
+            if failed:
+                msg += f" {failed} page{'s' if failed != 1 else ''} could not be captured."
+            self._say(msg)
+            self._scanning = False
+            self.thumb_btn.set_sensitive(True)
+            self.refresh_btn.set_sensitive(True)
+            self.refresh()
+        self._snap.run(need, shot, progress, done)
 
     def ensure(self, preset):
         """Show a preset that discovery doesn't list (a file: pick)."""
@@ -223,6 +292,8 @@ class PresetSidebar(Gtk.Box):
             self.emit("preset-activated", row.preset)
 
     def shutdown(self):
+        self._snap.cancel()
+        self._scanning = False
         if self._debounce:
             GLib.source_remove(self._debounce)
             self._debounce = 0

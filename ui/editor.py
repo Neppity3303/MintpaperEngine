@@ -173,25 +173,13 @@ class MintpaperEditor(Gtk.Window):
 
     def _tiles(self):
         tiles = []
-        have = set()
         for e in self.app_ref.engines:
             g = e.mon.get("geometry", {})
-            have.add(e.connector)
             tiles.append({"id": e.connector, "x": g.get("x", 0), "y": g.get("y", 0),
                           "w": g.get("w", 0), "h": g.get("h", 0), "kind": "engine",
                           "primary": bool(e.mon.get("isPrimary")),
                           "name": e.preset.name if e.preset else "",
                           "preset_id": e.preset.id if e.preset else None})
-        mons = self.app_ref.cfg.get("monitors", {})
-        for conn, entry in (mons.items() if isinstance(mons, dict) else []):
-            if conn in have or not isinstance(entry, dict):
-                continue
-            ls = entry.get("last_seen") or {}
-            _, name = self._persisted_preset(conn)
-            tiles.append({"id": conn, "x": ls.get("x", 0), "y": ls.get("y", 0),
-                          "w": ls.get("w", 0), "h": ls.get("h", 0), "kind": "offline",
-                          "primary": bool(ls.get("primary")), "name": name or "",
-                          "preset_id": entry.get("preset")})
         return tiles
 
     # --- selection / browsing -----------------------------------------------
@@ -255,6 +243,7 @@ class MintpaperEditor(Gtk.Window):
     def _on_catalog(self):
         # Rows were rebuilt: make sure every active preset is listed, swap a
         # stale browsed preset for the fresh catalog entry, re-highlight.
+        self._thumb_ids.clear()      # thumbnails may be new: re-request tiles
         for e in self.app_ref.engines:
             if e.preset is not None:
                 self.sidebar.ensure(e.preset)

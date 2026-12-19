@@ -36,6 +36,8 @@ def source_kind(preset) -> str:
         return "poster"
     if getattr(preset, "type", None) == "video":
         return "video"
+    if getattr(preset, "type", None) == "webview":
+        return "webview"          # a snapshot in the cache, made on request
     return "none"
 
 
