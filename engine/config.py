@@ -419,6 +419,18 @@ def validate_config(raw) -> tuple[dict, list[str]]:
     return cfg, notes
 
 
+def set_module_enabled(cfg: dict, module_id: str, value, known=DEFAULT_MODULES) -> bool:
+    """Strict-bool write of ``cfg["modules"][module_id]`` for a known module
+    id (default: DEFAULT_MODULES). Returns False (and writes nothing) otherwise."""
+    if module_id not in known or not isinstance(value, bool):
+        return False
+    mods = cfg.get("modules")
+    if not isinstance(mods, dict):
+        mods = cfg["modules"] = dict(DEFAULT_MODULES)
+    mods[module_id] = value
+    return True
+
+
 def set_monitor_field(cfg: dict, connector: str, key: str, value) -> bool:
     """Validated single-field write. Rejected values are not written."""
     entry = cfg.get("monitors", {}).get(connector)

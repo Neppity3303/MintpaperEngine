@@ -58,8 +58,14 @@ JavaScript
 
 window.updateStats = (stats) => {
     // Available data:
-    // stats.cpu (Percentage)
-    // stats.ram (Percentage)
+    // stats.cpu       (system CPU, percent)
+    // stats.ram       (system RAM in use, percent)
+    // stats.ram_total (system RAM, bytes)
+    // stats.gpu       (GPU busy, percent; only with the "GPU stats" module on)
+    // stats.vram      (VRAM in use, percent; only with the "GPU stats" module on)
 };
+// Stats arrive every 2 s while the "System stats" module is on
+// (Editor -> Modules). The editor's "Mintpaper status" section shows what
+// Mintpaper itself is using.
 
 

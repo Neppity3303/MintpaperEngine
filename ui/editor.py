@@ -5,12 +5,14 @@ from pathlib import Path
 import sys
 
 from engine.state import BLUEPRINT_TO_USER
+from ui.modules_panel import ModulesPanel
+from ui.usage_panel import UsagePanel
 
 class MintpaperEditor(Gtk.Window):
     def __init__(self, app_ref):
         super().__init__(title="Mintpaper Editor")
         self.app_ref = app_ref
-        self.set_default_size(450, 450)
+        self.set_default_size(520, 700)
         self.set_border_width(15)
         
         # Hide instead of destroy when 'X' is clicked
@@ -57,8 +59,28 @@ class MintpaperEditor(Gtk.Window):
         
         self.controls_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
         self.scrolled.add(self.controls_box)
-        
+
+        # --- 4. Optional engine modules ---
+        self.modules_panel = None
+        if getattr(self.app_ref, "modules", None) is not None:
+            self.modules_panel = ModulesPanel(self.app_ref.modules)
+            modules_exp = Gtk.Expander(label="Modules")
+            modules_exp.add(self.modules_panel)
+            self.main_box.pack_start(modules_exp, False, False, 0)
+
+        # --- 5. What Mintpaper uses and is doing. Samples only while
+        # visible: hiding the editor or collapsing this stops it. ---
+        self.usage_panel = UsagePanel(self.app_ref)
+        status_exp = Gtk.Expander(label="Mintpaper status")
+        status_exp.set_expanded(True)
+        status_exp.add(self.usage_panel)
+        self.main_box.pack_start(status_exp, False, False, 0)
+
         self.refresh_ui()
+
+    def shutdown(self):
+        """Quit: stop sampling (terminates any in-flight nvidia-smi)."""
+        self.usage_panel.stop()
 
     def on_delete_event(self, widget, event):
         self.hide()

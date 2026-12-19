@@ -2,12 +2,10 @@ import os
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
-from gi.repository import Gtk, GLib
+from gi.repository import Gdk, Gtk, GLib
 from gi.repository import AyatanaAppIndicator3 as AppIndicator
 import signal
 import sys
-from pynput import mouse
-import psutil
 from pathlib import Path
 from datetime import datetime, timezone
 import fcntl
@@ -18,7 +16,9 @@ from engine.config import (backup_file, config_paths, existing_backup, load_conf
                            needs_backup, prepare_config, to_engine_monitors)
 from engine.state import StateStore
 from engine.config_writer import ConfigWriter
-from engine.input import LatestValueSlot, PointerRouter
+from engine.modules import build_modules
+from engine.modules.registry import ModuleContext, ModuleRegistry
+from engine.session import detect_session
 from engine.tracker import MintpaperTracker
 from plugins.webview import WebviewPlugin
 from plugins.mp4 import Mp4Plugin
@@ -30,8 +30,6 @@ class MintpaperApp:
     # Global so the descriptor is not garbage collected.
     _single_instance_fd = None
 
-    # Pointer moves are coalesced to at most one dispatch per frame.
-    MOVE_FLUSH_MS = 16
 
     @staticmethod
     def enforce_single_instance():
@@ -77,17 +75,17 @@ class MintpaperApp:
 
         self._quitting = False
 
-        # Global mouse listener runs on its own thread; events are routed to
-        # the monitor under the cursor on the GTK main thread.
-        self.pointer_router = PointerRouter([engine.mon for engine in self.engines])
-        self._move_slot = LatestValueSlot()
-        self.mouse_listener = mouse.Listener(on_move=self.on_mouse_move, on_click=self.on_mouse_click)
-        self.mouse_listener.start()
+        # Optional modules: mouse input, system/GPU stats for presets.
+        display = Gdk.Display.get_default()
+        backend = {"GdkX11Display": "x11", "GdkWaylandDisplay": "wayland"}.get(
+            type(display).__name__) if display is not None else None
+        self.session, source = detect_session(os.environ, backend)
+        if debug_log:
+            debug_log(f"SESSION {self.session} (source={source})")
+        self.modules = ModuleRegistry(build_modules(), self.cfg, self.writer.schedule,
+                                      self._module_context(debug_log), self.session)
+        self.modules.start_enabled()
 
-        #CPU Tracker
-        psutil.cpu_percent(interval=None)
-        GLib.timeout_add_seconds(2, self.broadcast_stats)
-        
         # Launch the temporary UI
         self.ui = MintpaperEditor(self)
         self.tracker.add_own_window(self.ui)
@@ -188,55 +186,35 @@ class MintpaperApp:
         self.ui.show_all()
         self.ui.present()
 
-    # --- Pointer input (pynput thread -> GTK main thread) ---
+    # --- Modules ---
 
-    def on_mouse_move(self, x, y):
-        # pynput thread: keep only the newest position and schedule a single
-        # flush, so a burst of moves costs one dispatch per frame.
-        if self._move_slot.put((x, y)):
-            GLib.timeout_add(self.MOVE_FLUSH_MS, self._flush_mouse_move)
+    def _module_context(self, log):
+        def idle(fn, *a):
+            def call():
+                fn(*a)
+                return GLib.SOURCE_REMOVE
+            GLib.idle_add(call, priority=GLib.PRIORITY_DEFAULT)
 
-    def on_mouse_click(self, x, y, button, pressed):
-        if button == mouse.Button.left:
-            # Default priority, not idle: idle sources starve while the main
-            # loop is busy (e.g. a slow tracker cycle), so clicks would pile up
-            # and arrive in bursts seconds later.
-            GLib.idle_add(self._dispatch_mouse_click, x, y, pressed,
-                          priority=GLib.PRIORITY_DEFAULT)
-
-    def _flush_mouse_move(self):
-        if self._quitting:
-            return GLib.SOURCE_REMOVE
-        pos = self._move_slot.take()
-        if pos is not None:
-            self._dispatch_pointer_events(self.pointer_router.move(*pos))
-        return GLib.SOURCE_REMOVE
-
-    def _dispatch_mouse_click(self, x, y, pressed):
-        if self._quitting:
-            return GLib.SOURCE_REMOVE
-        # Deliver any pending move first so the page sees the final cursor
-        # position before the click (moves are delayed up to one frame).
-        pos = self._move_slot.take()
-        if pos is not None:
-            self._dispatch_pointer_events(self.pointer_router.move(*pos))
-        self._dispatch_pointer_events(self.pointer_router.click(x, y, pressed))
-        return GLib.SOURCE_REMOVE
-
-    def _dispatch_pointer_events(self, events):
-        if self._quitting:
-            return
-        for idx, event_type, payload in events:
-            if 0 <= idx < len(self.engines):
+        def dispatch(idx, event_type, payload):
+            if not self._quitting and 0 <= idx < len(self.engines):
                 self.engines[idx].handle_event(event_type, payload)
 
-    def broadcast_stats(self):
-        cpu = psutil.cpu_percent(interval=None)
-        ram = psutil.virtual_memory().percent
+        def broadcast(event_type, payload):
+            if not self._quitting:
+                for engine in self.engines:
+                    engine.handle_event(event_type, payload)
 
-        for engine in self.engines:
-            engine.handle_event("SYS_STATS", {"cpu": cpu, "ram": ram})
-        return True
+        return ModuleContext(
+            session=self.session, log=log,
+            monitors=lambda: [engine.mon for engine in self.engines],
+            idle=idle,
+            timeout_ms=lambda ms, fn: GLib.timeout_add(ms, fn),
+            timeout_s=lambda s, fn: GLib.timeout_add_seconds(s, fn),
+            remove_source=GLib.source_remove,
+            dispatch=dispatch, broadcast=broadcast,
+            quitting=lambda: self._quitting)
+
+    # --- Pointer input: see engine/modules/mouse.py ---
 
     def quit(self, *args):
         """Shut down cleanly. Safe to call more than once and from any GLib
@@ -250,8 +228,8 @@ class MintpaperApp:
         self.store.close()
         self.writer.flush_now()
 
-        if hasattr(self, 'mouse_listener'):
-            self.mouse_listener.stop()
+        self.modules.stop_all()
+        self.ui.shutdown()
 
         self.tracker.stop()
 
