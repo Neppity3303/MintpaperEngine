@@ -21,6 +21,7 @@ from engine import presets as P
 from engine.modules import build_modules
 from engine.modules.registry import ModuleContext, ModuleRegistry
 from engine.session import detect_session
+from engine.thumbnail_gen import ThumbnailService
 from engine.tracker import MintpaperTracker
 from plugins.webview import WebviewPlugin
 from plugins.mp4 import Mp4Plugin
@@ -94,7 +95,8 @@ class MintpaperApp:
         self.modules.set_needs_provider(self._active_capabilities)
         self.modules.start_enabled()
 
-        # Launch the temporary UI
+        # Thumbnails for the editor's sidebar and monitor map (worker thread).
+        self.thumbs = ThumbnailService(log=debug_log)
         self.ui = MintpaperEditor(self)
         self.tracker.add_own_window(self.ui)
         self.setup_tray()
@@ -226,10 +228,6 @@ class MintpaperApp:
 
         threading.Thread(target=work, name="mp-preset-resolve", daemon=True).start()
 
-    def load_preset_to_monitor(self, mon_idx, file_path):
-        if 0 <= mon_idx < len(self.engines):
-            self.select_path(self.engines[mon_idx], file_path)
-
     def setup_tray(self):
 
         icon_path = os.path.abspath("assets/mpe.png")
@@ -256,8 +254,7 @@ class MintpaperApp:
         return menu
 
     def show_editor(self, source):
-        self.ui.show_all()
-        self.ui.present()
+        self.ui.open()
 
     # --- Modules ---
 
@@ -302,6 +299,7 @@ class MintpaperApp:
         self.writer.flush_now()
 
         self.modules.stop_all()
+        self.thumbs.shutdown()
         self.ui.shutdown()
 
         self.tracker.stop()
