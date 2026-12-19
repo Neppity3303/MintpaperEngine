@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Shinobu - Neon Protocol</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <video id="bg-video" autoplay muted loop playsinline preload="auto" poster="poster.jpg">
+        <source src="shinobu.mp4" type="video/mp4">
+    </video>
+    <audio id="bgm" src="music.mp3" loop preload="auto"></audio>
+
+    <div id="scanlines"></div>
+    <div id="vignette"></div>
+    <canvas id="butterflies"></canvas>
+
+    <div id="hud">
+        <div class="corner tl"></div>
+        <div class="corner tr"></div>
+        <div class="corner bl"></div>
+        <div class="corner br"></div>
+        <div id="glitch-title" class="glitch-title">蝶 KOCHOU // NEON PROTOCOL</div>
+        <div id="calendar" class="panel"></div>
+
+        <div id="clock-panel">
+            <div id="clock">--:--</div>
+            <div id="date"></div>
+        </div>
+
+        <div id="stats" class="panel">
+            <div class="stats-title">SYSTEM // 蝶</div>
+            <div class="stat-row">
+                <span class="stat-label">CPU</span>
+                <div class="stat-bar"><div id="cpu-bar" class="stat-fill"></div></div>
+                <span id="cpu-value" class="stat-value">0%</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label">RAM</span>
+                <div class="stat-bar"><div id="ram-bar" class="stat-fill"></div></div>
+                <span id="ram-value" class="stat-value">0%</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label">GPU</span>
+                <div class="stat-bar"><div id="gpu-bar" class="stat-fill"></div></div>
+                <span id="gpu-value" class="stat-value">N/A</span>
+            </div>
+            <div id="gpu-detail">sin datos</div>
+        </div>
+
+        <div id="visualizer" class="panel">
+            <div class="viz-head">
+                <div class="viz-title">AUDIO // 蝶</div>
+                <div class="viz-controls">
+                    <button id="bgm-toggle" class="viz-btn" aria-label="Reproducir o pausar">
+                        <svg class="icon-play" viewBox="0 0 12 12"><path d="M3.5 1.8 L10 6 L3.5 10.2 Z"/></svg>
+                        <svg class="icon-pause" viewBox="0 0 12 12"><rect x="2.6" y="1.8" width="2.6" height="8.4"/><rect x="6.8" y="1.8" width="2.6" height="8.4"/></svg>
+                    </button>
+                </div>
+            </div>
+            <canvas id="viz-canvas"></canvas>
+        </div>
+    </div>
+
+    <div id="ripple-layer"></div>
+
+    <script src="app.js"></script>
+</body>
+</html>

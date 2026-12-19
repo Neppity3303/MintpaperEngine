@@ -1,20 +1,24 @@
-import os
-import gi
 import json
+import os
+
+import gi
+
 gi.require_version('Gtk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
-from gi.repository import Gtk, GLib
-from gi.repository import AyatanaAppIndicator3 as AppIndicator
 import signal
 import sys
-from pynput import mouse
-import psutil
 
-from engine.window import MintpaperEngine
+import psutil
+from gi.repository import AyatanaAppIndicator3 as AppIndicator
+from gi.repository import GLib, Gtk
+from pynput import mouse
+
 from engine.display import sync_config
+from engine.stats import get_gpu_stats
 from engine.tracker import MintpaperTracker
-from plugins.webview import WebviewPlugin
+from engine.window import MintpaperEngine
 from plugins.mp4 import Mp4Plugin
+from plugins.webview import WebviewPlugin
 from ui.editor import MintpaperEditor
 
 
@@ -156,10 +160,16 @@ class MintpaperApp:
 
     def broadcast_stats(self):
         cpu = psutil.cpu_percent(interval=None)
-        ram = psutil.virtual_memory().percent
+        mem = psutil.virtual_memory()
+        ram = mem.percent
+        ram_total = mem.total
+        gpu = get_gpu_stats()
 
         for engine in self.engines:
-            engine.handle_event("SYS_STATS", {"cpu": cpu, "ram": ram})
+            engine.handle_event(
+                "SYS_STATS",
+                {"cpu": cpu, "ram": ram, "ram_total": ram_total, "gpu": gpu},
+            )
         return True
 
     def run_tracker(self):
