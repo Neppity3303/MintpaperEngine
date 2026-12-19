@@ -10,6 +10,9 @@ Linux Mint 22.3
 **If you want to collaborate please contact me on discord @nepputty**
 
 The included setup.sh script is optimized for Linux Mint 22.3. Running the script will automatically detect and install all necessary system headers and Python dependencies.
+
+**After upgrading Linux Mint:** System upgrades can change the default Python version (for example, Mint 22.3 ships Python 3.12 while Mint 27 ships Python 3.14). The virtual environment created by `setup.sh` is tied to the Python version it was built with, so Mintpaper will not start after such an upgrade. If `startup_error.log` reports a missing module (e.g. `ModuleNotFoundError: No module named 'pynput'`) or the launcher asks you to rebuild the environment, re-run `./setup.sh` to recreate the virtual environment with the new Python version.
+
 Linux Mint 22.2 and Older
 
 If you are running version 22.2, the automatic installer may not be able to resolve all system-level dependencies. You must manually ensure the following packages are installed via apt before running the setup script:

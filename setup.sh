@@ -47,8 +47,18 @@ export XDG_CURRENT_DESKTOP=Cinnamon
 LOG_FILE="$DIR/startup_error.log"
 echo "Mintpaper: Starting Engine (v0.20 Architecture)..."
 
+PY="$DIR/venv/bin/python3"
+if [ ! -x "$PY" ] || ! "$PY" -c "import psutil, pynput, mpv" >/dev/null 2>&1; then
+    {
+        echo "Mintpaper: Python virtual environment is missing or outdated."
+        echo "Mintpaper: This usually happens after a Linux Mint upgrade changes the system Python version."
+        echo "Mintpaper: Rebuild it by running ./setup.sh in $DIR, then start Mintpaper again."
+    } | tee -a "$LOG_FILE" >&2
+    exit 1
+fi
+
 # Write to log and terminal simultaneously for easy debugging
-"$DIR/venv/bin/python3" "$DIR/main.py" 2>&1 | tee "$LOG_FILE"
+"$PY" "$DIR/main.py" 2>&1 | tee "$LOG_FILE"
 EOF
 
 chmod +x "$DIR_PATH/launch.sh"
