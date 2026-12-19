@@ -11,6 +11,12 @@ from engine.base import MintpaperPlugin
 
 DEBUG = bool(os.environ.get("MINTPAPER_DEBUG"))
 
+# Page shim: routes all page audio through a master Web Audio gain so mute
+# and volume never touch WebKit's PipeWire stream (media.role=music, which is
+# Spotify's restore key). Read once at import: no disk I/O on preset swaps.
+_SHIM_SRC = (Path(__file__).with_name("webview_audio_shim.js")
+             .read_text(encoding="utf-8"))
+
 class WebviewPlugin(MintpaperPlugin):
     
     @staticmethod
@@ -45,7 +51,10 @@ class WebviewPlugin(MintpaperPlugin):
         super().__init__(engine, settings)
         self.webview = None
         self.is_paused = False
-        self._wk_muted = False  # WebKit's default; apply_mute dedupes against it
+        # Mirror of the last replayed volume/mute; reset on every ready so a
+        # replay sends exactly one setGain (after mute, the last hook).
+        self._vol = None
+        self._mute = None
 
     def setup(self):
         # Using self.settings to avoid the scoping bug from the fork
@@ -59,7 +68,18 @@ class WebviewPlugin(MintpaperPlugin):
             print(f"Mintpaper: WebviewPlugin failed - File not found: {file_path}")
             return False
 
-        self.webview = WebKit2.WebView()
+        # The shim runs before any page script in every frame and holds the
+        # page at gain 0 until the first replay, which makes ALLOW (autoplay
+        # with sound) safe; WebKit's default blocks all page audio.
+        ucm = WebKit2.UserContentManager()
+        ucm.add_script(WebKit2.UserScript(
+            _SHIM_SRC,
+            WebKit2.UserContentInjectedFrames.ALL_FRAMES,
+            WebKit2.UserScriptInjectionTime.START,
+            None, None))
+        policies = WebKit2.WebsitePolicies(autoplay=WebKit2.AutoplayPolicy.ALLOW)
+        self.webview = WebKit2.WebView(user_content_manager=ucm,
+                                       website_policies=policies)
         self.webview.set_background_color(Gdk.RGBA(0, 0, 0, 0))
         
         webview_settings = self.webview.get_settings()
@@ -67,13 +87,14 @@ class WebviewPlugin(MintpaperPlugin):
         webview_settings.set_enable_2d_canvas_acceleration(True)
         webview_settings.set_media_playback_allows_inline(True)
         webview_settings.set_media_playback_requires_user_gesture(False)
+        if DEBUG:
+            webview_settings.set_enable_write_console_messages_to_stdout(True)
         
         self.engine.container.pack_start(self.webview, True, True, 0)
         self.engine.window.show_all()
 
-        # Mute is correct before any page audio can start; the rest of the
-        # state (paused, volume, fps) is replayed once the page has loaded.
-        self.apply_mute(bool(self.initial_state.get("mute", True)))
+        # Page audio is silent (gain 0) until the full state is replayed once
+        # the page has loaded.
         self.webview.connect("load-changed", self._on_load_changed)
         self.webview.connect("load-failed", self._on_load_failed)
 
@@ -87,6 +108,31 @@ class WebviewPlugin(MintpaperPlugin):
         if load_event == WebKit2.LoadEvent.FINISHED and webview is self.webview:
             self.mark_load_result(True)
             self.mark_ready()
+            # Autoplay is allowed only because the shim holds the page silent;
+            # a page without it would play at native volume and could not be
+            # muted. Check it (async) and fail closed.
+            webview.evaluate_javascript("typeof window.__mp === 'object'", -1,
+                                        None, None, None,
+                                        self._on_shim_check, None)
+
+    def _on_shim_check(self, webview, result, _data):
+        if webview is not self.webview:
+            return
+        try:
+            ok = webview.evaluate_javascript_finish(result).to_boolean()
+        except GLib.Error:
+            return  # superseded by a navigation; the next FINISHED rechecks
+        if ok:
+            return
+        print("Mintpaper: WebviewPlugin failed - audio shim not active; "
+              "stopping the page", file=sys.stderr)
+        self.mark_load_result(False, "audio shim not active")
+        GLib.idle_add(self._drop_page, webview, priority=GLib.PRIORITY_DEFAULT)
+
+    def _drop_page(self, webview):
+        if webview is self.webview:
+            self.teardown()
+        return GLib.SOURCE_REMOVE
 
     def _on_load_failed(self, webview, load_event, uri, error):
         if webview is self.webview:
@@ -100,27 +146,40 @@ class WebviewPlugin(MintpaperPlugin):
 
     # --- APPLY_STATE hooks ---
 
-    def apply_mute(self, m):
-        # P3: replace body with gain shim (Web Audio GainNode, never
-        # muting the WebKit stream -- it collides with Spotify's restore key).
-        m = bool(m)
-        if self.webview is None or m == self._wk_muted:
-            return
-        self.webview.set_is_muted(m)
-        self._wk_muted = m
-        if DEBUG:
-            print(f"WEBVIEW set_is_muted({m})", file=sys.stderr)
+    def mark_ready(self):
+        self._vol = None
+        self._mute = None
+        super().mark_ready()
 
     def apply_volume(self, v):
-        # Independent of mute: never sent as 0 to stand in for muting.
-        self._run_js_idle(f"if(window.updateVolume) {{ updateVolume({int(v)}); }}")
+        # Independent of mute; the master gain is the volume. The page's own
+        # volume hook is no longer called: presets wrote element volume from
+        # it, which WebKit forwards to the PipeWire stream.
+        self._vol = int(v)
+        self._push_gain()
+
+    def apply_mute(self, m):
+        # Mute is gain 0 in the page. WebKit's stream is never muted: it
+        # shares Spotify's restore key.
+        self._mute = bool(m)
+        self._push_gain()
 
     def apply_fps(self, n):
         self._run_js_idle(f"if(window.setFPS) {{ setFPS({int(n)}); }}")
 
     def apply_paused(self, p):
-        if self.webview is not None:
-            self._set_paused(bool(p))
+        self.is_paused = bool(p)
+        val = "true" if self.is_paused else "false"
+        self._run_js_idle(f"if(window.__mp) {{ window.__mp.setPaused({val}); }}")
+
+    def _push_gain(self):
+        if self._vol is None or self._mute is None:
+            return
+        g = 0.0 if self._mute else max(0, min(100, self._vol)) / 100.0
+        if DEBUG:
+            print(f"WEBVIEW gain={g} mute={int(self._mute)} vol={self._vol}",
+                  file=sys.stderr)
+        self._run_js_idle(f"if(window.__mp) {{ window.__mp.setGain({g!r}); }}")
 
     def handle_input(self, event_type, data):
         if not self.webview:
@@ -143,57 +202,6 @@ class WebviewPlugin(MintpaperPlugin):
         if self.webview:
             self.webview.run_javascript(script, None, None, None)
         return GLib.SOURCE_REMOVE
-
-    def _set_paused(self, should_pause):
-        # 1. Native WebKit Rendering Pause (if supported)
-
-        self.is_paused = should_pause
-
-        if hasattr(self.webview, 'set_is_paused'):
-            self.webview.set_is_paused(should_pause)
-
-        # 2. The Coma Script: Hijack with Callback Recovery
-        val = "true" if should_pause else "false"
-        script = f"""
-        (function() {{
-            // Wrap requestAnimationFrame on first run to capture callbacks while paused
-            if (window._mp_controlled === undefined) {{
-                window._mp_raf = window.requestAnimationFrame;
-                window._mp_is_paused = false;
-                window._mp_pending_callbacks = new Set();
-                window._mp_controlled = true;
-
-                window.requestAnimationFrame = function(callback) {{
-                    if (window._mp_is_paused) {{
-                        window._mp_pending_callbacks.add(callback);
-                        return 0;
-                    }}
-                    return window._mp_raf(callback);
-                }};
-            }}
-
-            window._mp_is_paused = {val};
-
-            if ({val}) {{
-                // PAUSE: Pause CSS animations and media elements
-                document.body.style.animationPlayState = 'paused';
-                document.querySelectorAll('video, audio').forEach(m => m.pause());
-            }} else {{
-                // RESUME: Resume CSS animations and media elements
-                document.body.style.animationPlayState = 'running';
-                document.querySelectorAll('video, audio').forEach(m => m.play());
-
-                // Restart any animation loops captured during the pause state
-                const pending = Array.from(window._mp_pending_callbacks);
-                window._mp_pending_callbacks.clear();
-                pending.forEach(cb => window._mp_raf(cb));
-            }}
-            
-            // Dispatch standard event for custom wallpaper hooks
-            window.dispatchEvent(new CustomEvent('wallpaperPause', {{ detail: {val} }}));
-        }})();
-        """
-        self.webview.run_javascript(script, None, None, None)
 
     def _on_mouse_move(self, data):
 
