@@ -246,7 +246,7 @@ class MonitorLine:
 
 
 def describe_monitor(connector, preset_path, user_mute, volume, runtime,
-                     has_plugin) -> MonitorLine:
+                     has_plugin, name=None, staging=None) -> MonitorLine:
     rt = runtime or {}
     path = str(preset_path or "")
     ext = Path(path).suffix.lower()
@@ -265,6 +265,8 @@ def describe_monitor(connector, preset_path, user_mute, volume, runtime,
         state = "paused (covered by windows)"
     else:
         state = "playing"
+    if staging and status != "failed":
+        state += f" (switching to {staging})"
     covered = bool(rt.get("occluded_mute"))
     if user_mute and covered:
         audio = "muted by you; also covered"
@@ -274,5 +276,5 @@ def describe_monitor(connector, preset_path, user_mute, volume, runtime,
         audio = "muted (covered by a window)"
     else:
         audio = f"audio on, volume {int(volume)}%"
-    return MonitorLine(connector=connector, kind=kind, name=preset_name(path),
+    return MonitorLine(connector=connector, kind=kind, name=name or preset_name(path),
                        state=state, audio=audio)

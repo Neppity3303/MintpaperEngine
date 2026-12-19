@@ -20,6 +20,7 @@ class MintpaperPlugin:
         self.settings = settings    # Path keys only (video_path / html_path)
         self.is_ready = False
         self.token = 0              # Set by the engine before setup()
+        self.staged = False         # True while loading beside the committed plugin
         self.initial_state = {"mute": True, "volume": 50, "paused": False, "fps": 60}
         self._applied = {}
 
@@ -28,8 +29,19 @@ class MintpaperPlugin:
         raise NotImplementedError("Plugins must implement setup()")
 
     def teardown(self):
-        """Called when the plugin is being destroyed or swapped."""
+        """Called when the plugin is being destroyed (quit). Synchronous."""
         pass
+
+    def quiesce(self):
+        """Go silent and still right away (async, non-blocking): called on the
+        old plugin just before the new one's state is replayed."""
+        pass
+
+    def retire(self, done):
+        """Tear down after a swap; call ``done()`` when finished. Must not
+        block the main loop. Default: teardown()."""
+        self.teardown()
+        done()
 
     # --- lifecycle (main thread) ---------------------------------------
 

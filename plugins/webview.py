@@ -90,8 +90,7 @@ class WebviewPlugin(MintpaperPlugin):
         if DEBUG:
             webview_settings.set_enable_write_console_messages_to_stdout(True)
         
-        self.engine.container.pack_start(self.webview, True, True, 0)
-        self.engine.window.show_all()
+        self.engine.attach(self, self.webview)
 
         # Page audio is silent (gain 0) until the full state is replayed once
         # the page has loaded.
@@ -106,8 +105,7 @@ class WebviewPlugin(MintpaperPlugin):
         # Every finished main-frame load (including a page reload) declares
         # readiness, so the store replays the full effective state into it.
         if load_event == WebKit2.LoadEvent.FINISHED and webview is self.webview:
-            self.mark_load_result(True)
-            self.mark_ready()
+            # Loaded and ready only once the shim is confirmed (below).
             # Autoplay is allowed only because the shim holds the page silent;
             # a page without it would play at native volume and could not be
             # muted. Check it (async) and fail closed.
@@ -123,6 +121,10 @@ class WebviewPlugin(MintpaperPlugin):
         except GLib.Error:
             return  # superseded by a navigation; the next FINISHED rechecks
         if ok:
+            # Result first: a staged plugin is committed before its replay.
+            self.mark_load_result(True)
+            if webview is self.webview:
+                self.mark_ready()
             return
         print("Mintpaper: WebviewPlugin failed - audio shim not active; "
               "stopping the page", file=sys.stderr)
@@ -138,6 +140,9 @@ class WebviewPlugin(MintpaperPlugin):
         if webview is self.webview:
             self.mark_load_result(False, f"{uri}: {error.message if error else 'load failed'}")
         return False
+
+    def quiesce(self):
+        self._run_js_idle("if(window.__mp) { window.__mp.setGain(0); }")
 
     def teardown(self):
         if self.webview:

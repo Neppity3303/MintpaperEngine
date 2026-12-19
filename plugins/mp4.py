@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -37,6 +38,7 @@ class Mp4Plugin(MintpaperPlugin):
         super().__init__(engine, settings)
         self.player = None
         self.video_widget = None
+        self._resolved = False       # first load result wins
 
     def setup(self):
         video_path = self.settings.get('video_path', '')
@@ -56,9 +58,7 @@ class Mp4Plugin(MintpaperPlugin):
         # before we can get its window ID to pass to MPV.
         self.video_widget.connect("realize", self._on_realize)
         
-        self.engine.container.pack_start(self.video_widget, True, True, 0)
-        self.engine.window.show_all()
-
+        self.engine.attach(self, self.video_widget)
         return True
 
     def _on_realize(self, widget):
@@ -75,7 +75,7 @@ class Mp4Plugin(MintpaperPlugin):
         # Start playback
         file_path = Path(self.settings.get('video_path', '')).absolute()
         self.player.play(str(file_path))
-        self.mark_ready()
+        # Ready (and committed) only once mpv reports file-loaded.
 
     def _mpv_event(self, event):
         # mpv's event thread: hop to the main loop before touching anything.
@@ -96,11 +96,62 @@ class Mp4Plugin(MintpaperPlugin):
                       priority=GLib.PRIORITY_DEFAULT)
 
     def _report_load(self, token, ok, reason):
-        if self.player is not None and token == self.token:
-            self.mark_load_result(ok, reason)
+        if self.player is None or token != self.token:
+            return GLib.SOURCE_REMOVE
+        if self._resolved:
+            # Later playback errors still reach the store; repeat loads
+            # (the loop restarting) are ignored.
+            if not ok:
+                self.mark_load_result(False, reason)
+            return GLib.SOURCE_REMOVE
+        self._resolved = True
+        # Result first: a staged plugin is committed before its state replay.
+        self.mark_load_result(ok, reason)
+        if ok and self.player is not None:
+            self.mark_ready()
         return GLib.SOURCE_REMOVE
 
+    def quiesce(self):
+        self._set_async('mute', 'yes')
+        self._set_async('pause', 'yes')
+
+    def retire(self, done):
+        """terminate() blocks (waits for mpv's core): run it off the main
+        loop, then destroy the widget back on it."""
+        player, self.player = self.player, None
+        widget, self.video_widget = self.video_widget, None
+        if widget is not None:
+            widget.hide()
+        if player is None:
+            if widget is not None:
+                widget.destroy()
+            done()
+            return
+
+        def work():
+            try:
+                player.unregister_event_callback(self._mpv_event)
+            except Exception:
+                pass
+            try:
+                player.terminate()
+            except Exception as e:
+                print(f"Mintpaper: mpv terminate failed: {e!r}", file=sys.stderr)
+            GLib.idle_add(finish, priority=GLib.PRIORITY_DEFAULT)
+
+        def finish():
+            if widget is not None:
+                widget.destroy()
+            done()
+            return GLib.SOURCE_REMOVE
+
+        self._retire_thread = threading.Thread(target=work, name="mp-mpv-retire", daemon=True)
+        self._retire_thread.start()
+
     def teardown(self):
+        t = getattr(self, "_retire_thread", None)
+        if t is not None:
+            t.join(2.0)
         if self.player:
             player, self.player = self.player, None
             try:

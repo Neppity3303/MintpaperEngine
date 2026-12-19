@@ -23,7 +23,7 @@ from typing import Callable
 from engine.config import default_monitor_entry, set_monitor_field
 
 USER_KEYS = frozenset({"user_mute", "volume", "fps_limit", "performance_mode",
-                       "active_preset_path"})
+                       "preset"})
 RUNTIME_SETTABLE = {"occluded_mute": bool, "paused": bool}
 BLUEPRINT_TO_USER = {"muted": "user_mute", "volume": "volume", "fps_limit": "fps_limit"}
 
@@ -45,7 +45,8 @@ class Effective:
 
 def _new_runtime() -> dict:
     return {"occluded_mute": False, "paused": False, "load_status": "idle",
-            "load_error": "", "plugin_ready": False, "load_token": 0}
+            "load_error": "", "plugin_ready": False, "load_token": 0,
+            "staging": False, "stage_token": 0}
 
 
 class StateStore:
@@ -189,6 +190,47 @@ class StateStore:
         rt.update(load_token=self._next_token, load_status="loading",
                   load_error="", plugin_ready=False)
         return self._next_token
+
+    # --- staged loads: build the new plugin beside the committed one --
+
+    def begin_stage(self, conn) -> int:
+        """Token for a staged load. The committed plugin's token, ready flag
+        and load status are untouched until commit_stage."""
+        self._check_thread()
+        self._next_token += 1
+        if self._closed or not self._known(conn):
+            return self._next_token
+        rt = self._rt(conn)
+        rt.update(staging=True, stage_token=self._next_token, load_error="")
+        if rt["load_status"] != "ready":
+            rt["load_status"] = "loading"     # nothing committed to keep showing
+        return self._next_token
+
+    def commit_stage(self, conn, token) -> bool:
+        """The staged plugin becomes the committed one."""
+        self._check_thread()
+        if self._closed or not self._known(conn):
+            return False
+        rt = self._rt(conn)
+        if not rt["staging"] or token != rt["stage_token"]:
+            return False
+        rt.update(load_token=token, load_status="ready", plugin_ready=False,
+                  staging=False, load_error="")
+        return True
+
+    def fail_stage(self, conn, token, reason="") -> bool:
+        """The staged load failed; the committed plugin's state is kept."""
+        self._check_thread()
+        if self._closed or not self._known(conn):
+            return False
+        rt = self._rt(conn)
+        if not rt["staging"] or token != rt["stage_token"]:
+            return False
+        rt.update(staging=False, load_error=str(reason))
+        if rt["load_status"] != "ready":
+            rt["load_status"] = "failed"      # nothing committed is showing
+        self._emit_log(f"STATE conn={conn} staged load failed: {reason}")
+        return True
 
     def plugin_ready(self, conn, token) -> bool:
         self._check_thread()

@@ -168,10 +168,13 @@ class UsagePanel(Gtk.Box):
         for engine in self.app_ref.engines:
             conn = engine.connector
             try:
+                preset = engine.preset
                 line = describe_monitor(
-                    conn, store.get_user(conn, "active_preset_path"),
+                    conn, preset.entry if preset else "",
                     store.get_user(conn, "user_mute"), store.get_user(conn, "volume"),
-                    store.get_runtime(conn), engine.plugin is not None)
+                    store.get_runtime(conn), engine.plugin is not None,
+                    name=preset.name if preset else None,
+                    staging=engine.staged_preset.name if engine.staged_preset else None)
                 lines.append(line.text())
             except Exception as e:   # never let a status read break the panel
                 lines.append(f"{conn} · status unavailable ({e.__class__.__name__})")

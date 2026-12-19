@@ -48,6 +48,12 @@ class MintpaperEditor(Gtk.Window):
         preset_box.pack_start(self.preset_chooser, True, True, 0)
         self.main_box.pack_start(preset_box, False, False, 0)
 
+        # Loading / failure of the last preset switch.
+        self.load_label = Gtk.Label(xalign=0)
+        self.load_label.set_line_wrap(True)
+        self.main_box.pack_start(self.load_label, False, False, 0)
+        self._last_result = {}
+
         # Visual divider
         separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
         self.main_box.pack_start(separator, False, False, 10)
@@ -98,8 +104,14 @@ class MintpaperEditor(Gtk.Window):
             return
             
         mon_idx = self.get_selected_monitor_index()
-        # Route the new file to the currently selected monitor via main.py
+        if 0 <= mon_idx < len(self.app_ref.engines):
+            self._last_result[self.app_ref.engines[mon_idx].connector] = ("loading", "")
+        # Loads beside the current wallpaper; config changes only once it loads.
         self.app_ref.load_preset_to_monitor(mon_idx, file_path)
+        self.refresh_ui()
+
+    def on_swap_result(self, engine, preset, status, reason):
+        self._last_result[engine.connector] = (status, reason)
         self.refresh_ui()
 
     def refresh_ui(self):
@@ -110,10 +122,18 @@ class MintpaperEditor(Gtk.Window):
         engine = self.app_ref.engines[mon_idx]
         plugin = engine.plugin
         
-        # Sync the file picker text to match this monitor's current wallpaper
-        current_path = self.app_ref.store.get_user(engine.connector, "active_preset_path")
-        if current_path:
-            self.preset_chooser.set_filename(str(Path(current_path).absolute()))
+        # Sync the file picker to this monitor's committed wallpaper.
+        if engine.preset is not None:
+            self.preset_chooser.set_filename(engine.preset.entry)
+        status, reason = self._last_result.get(engine.connector, ("", ""))
+        if engine.staged_preset is not None or status == "loading":
+            name = engine.staged_preset.name if engine.staged_preset else "preset"
+            self.load_label.set_text(f"Loading {name}…")
+        elif status == "failed":
+            kept = engine.preset.name if engine.preset else "nothing"
+            self.load_label.set_text(f"Failed: {reason}; kept {kept}")
+        else:
+            self.load_label.set_text("")
             
         # Clear old dynamically generated widgets
         for child in self.controls_box.get_children():

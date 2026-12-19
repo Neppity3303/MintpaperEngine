@@ -28,10 +28,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from engine.presets import valid_id as valid_preset_id
+
 SCHEMA_VERSION = 2
 DEFAULT_ENGINE_VERSION = "1.1.0"
 DEFAULT_MODULES = {"sys_stats": True, "mouse": True, "gpu_stats": False}
-DEFAULT_PRESET = "presets/circle/circle.html"
+DEFAULT_PRESET = "bundled:circle"   # a preset id
 FALLBACK_PREFIX = "GDK-"
 LEGACY_UNMATCHED_KEY = "legacy_unmatched_v1"
 
@@ -261,8 +263,8 @@ def _v_volume(v):
     return c, (_OK if _is_int(v) and c == v else _CLAMPED)
 
 
-def _v_preset_path(v):
-    if isinstance(v, str) and len(v) <= 4096 and "\x00" not in v:
+def _v_preset_id(v):
+    if valid_preset_id(v):
         return v, _OK
     return DEFAULT_PRESET, _REJECTED
 
@@ -324,7 +326,8 @@ def _v_last_seen(v):
 _ENTRY_FIELDS = {
     "edid_id": (_v_edid_id, lambda: None),
     "last_seen": (_v_last_seen, _default_last_seen),
-    "active_preset_path": (_v_preset_path, lambda: DEFAULT_PRESET),
+    # Preset id. A legacy "active_preset_path" is kept as an unknown key.
+    "preset": (_v_preset_id, lambda: DEFAULT_PRESET),
     "user_mute": (_v_strict_bool(True), lambda: True),
     "volume": (_v_volume, lambda: 50),
     "fps_limit": (_v_int_range(1, 240, 60), lambda: 60),
@@ -715,16 +718,29 @@ def reconcile(cfg: dict, infos) -> tuple[dict, list[str]]:
     return cfg, notes
 
 
-def prepare_config(result: LoadResult, infos, now_utc: datetime) -> tuple[dict, list[str]]:
-    """Turn a LoadResult into the in-memory v2 config. Pure; never raises."""
+def prepare_config(result: LoadResult, infos, now_utc: datetime,
+                   preset_migrator=None) -> tuple[dict, list[str]]:
+    """Turn a LoadResult into the in-memory v2 config. Never raises.
+    ``preset_migrator(raw) -> notes`` maps legacy preset paths to ids."""
     notes = list(result.notes)
+
+    def migrate_presets(raw):
+        if preset_migrator is None or not isinstance(raw, dict):
+            return raw
+        raw = copy.deepcopy(raw)
+        try:
+            notes.extend(preset_migrator(raw))
+        except Exception as e:
+            notes.append(f"preset migration failed: {e.__class__.__name__}: {e}")
+        return raw
+
     if result.kind == "v2":
-        cfg, n = validate_config(result.data)
+        cfg, n = validate_config(migrate_presets(result.data))
         notes += n
     elif result.kind == "v1":
         mig, n = migrate_v1(result.data, infos)
         notes += n
-        cfg, n = validate_config(mig)
+        cfg, n = validate_config(migrate_presets(mig))
         notes += n
         notes.append(f"migrated v1 config at {now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}")
     else:  # missing, corrupt, future: defaults in memory
@@ -766,7 +782,7 @@ def to_engine_monitors(cfg: dict, infos) -> list[dict]:
             "volume": e.get("volume", 50),
             "fps_limit": e.get("fps_limit", 60),
             "performance_mode": e.get("performance_mode", True),
-            "active_preset_path": e.get("active_preset_path", DEFAULT_PRESET),
+            "preset": e.get("preset", DEFAULT_PRESET),
         })
     return out
 

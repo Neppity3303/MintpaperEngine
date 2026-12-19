@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from datetime import datetime, timezone
 import fcntl
+import threading
 
 from engine.window import MintpaperEngine
 from engine.display import probe_monitors
@@ -16,6 +17,7 @@ from engine.config import (backup_file, config_paths, existing_backup, load_conf
                            needs_backup, prepare_config, to_engine_monitors)
 from engine.state import StateStore
 from engine.config_writer import ConfigWriter
+from engine import presets as P
 from engine.modules import build_modules
 from engine.modules.registry import ModuleContext, ModuleRegistry
 from engine.session import detect_session
@@ -57,23 +59,27 @@ class MintpaperApp:
             print(f"Warning: failed to acquire single-instance lock: {e}", file=sys.stderr)
 
     def __init__(self):
+        self._quitting = False
         self._load_config()
         debug_log = ((lambda msg: print(msg, file=sys.stderr))
                      if os.environ.get("MINTPAPER_DEBUG") else None)
         # Single source of truth: persisted (cfg) / runtime / effective state.
         self.store = StateStore(self.cfg, persist=self.writer.schedule, log=debug_log)
         self.engines = []
+        self.modules = None
+        self.ui = None
+        self._select_seq = {}
 
+        # Engines exist before any preset loads, so the module needs
+        # provider sees every engine from the first reconcile.
         for mon_data in self.config.get('monitors', []):
-            engine = MintpaperEngine(mon_data, self.store)
-            self._load_path(engine, self.store.get_user(engine.connector, 'active_preset_path'))
-            self.engines.append(engine)
+            self.engines.append(MintpaperEngine(mon_data, self.store))
+        for engine in self.engines:
+            self._start_preset(engine)
 
         # Event-driven occlusion tracking (libwnck); no polling timer.
         self.tracker = MintpaperTracker(self.engines, self.store)
         self.tracker.start()
-
-        self._quitting = False
 
         # Optional modules: mouse input, system/GPU stats for presets.
         display = Gdk.Display.get_default()
@@ -84,6 +90,8 @@ class MintpaperApp:
             debug_log(f"SESSION {self.session} (source={source})")
         self.modules = ModuleRegistry(build_modules(), self.cfg, self.writer.schedule,
                                       self._module_context(debug_log), self.session)
+        # Modules run only while some active (or loading) preset needs them.
+        self.modules.set_needs_provider(self._active_capabilities)
         self.modules.start_enabled()
 
         # Launch the temporary UI
@@ -101,7 +109,14 @@ class MintpaperApp:
         now = datetime.now(timezone.utc)
 
         readonly = res.kind == "future"
-        if needs_backup(res):
+        self.preset_roots = P.roots()
+        repo = P.repo_dir()
+
+        def migrator(raw):
+            return P.migrate_config(raw, self.preset_roots, repo)
+
+        # A v2 file is backed up once before its preset paths become ids.
+        if needs_backup(res) or (res.kind == "v2" and P.needs_migration(res.data)):
             try:
                 bak = existing_backup(res.source, new_path.parent)
                 if bak is None:
@@ -115,7 +130,7 @@ class MintpaperApp:
                     # Never overwrite a file we could not back up.
                     readonly = True
 
-        self.cfg, notes = prepare_config(res, infos, now)
+        self.cfg, notes = prepare_config(res, infos, now, preset_migrator=migrator)
         for note in notes:
             print(f"CONFIG {note}", file=sys.stderr)
         if readonly:
@@ -127,35 +142,93 @@ class MintpaperApp:
         # Runtime view: one v1-shaped dict per engine, paired by index.
         self.config = {"monitors": to_engine_monitors(self.cfg, infos)}
 
-    @staticmethod
-    def plugin_for_path(path):
-        """(plugin class, settings) for a preset path, or None. Settings carry
-        the path only; audio/fps/pause state arrives via APPLY_STATE."""
-        ext = path.lower().rsplit('.', 1)[-1] if isinstance(path, str) and '.' in path else ""
-        if ext == 'mp4':
-            return Mp4Plugin, {"video_path": path}
-        if ext == 'html':
-            return WebviewPlugin, {"html_path": path}
-        return None
+    # --- Presets ---
 
-    def _load_path(self, engine, path):
-        choice = self.plugin_for_path(path)
-        if choice is None:
-            print(f"Mintpaper: no plugin for preset {path!r} on {engine.connector}", file=sys.stderr)
-            return False
-        cls, settings = choice
-        return engine.load_plugin(cls, settings)
+    PLUGINS = {"webview": (WebviewPlugin, "html_path"), "video": (Mp4Plugin, "video_path")}
+
+    def _start_preset(self, engine):
+        """Startup: resolve the persisted id (sync, before Gtk.main) and load
+        it. If it cannot load, show the default without persisting it."""
+        pid = self.store.get_user(engine.connector, 'preset')
+        preset = P.resolve_id(pid, self.preset_roots)
+        if preset is None:
+            print(f"PRESET rollback conn={engine.connector} id={pid} to=none "
+                  "reason=preset not found", file=sys.stderr)
+            self._fallback(engine, pid)
+            return
+        self.select_preset(engine, preset, persist=True, startup=True)
+
+    def _fallback(self, engine, failed_id):
+        if engine.plugin is not None or failed_id == P.DEFAULT_ID:
+            return
+        preset = P.resolve_id(P.DEFAULT_ID, self.preset_roots)
+        if preset is not None:
+            self.select_preset(engine, preset, persist=False)
+
+    def select_preset(self, engine, preset, persist=True, startup=False):
+        """Load ``preset`` on ``engine``; config changes only after it loads."""
+        cls, key = self.PLUGINS[preset.type]
+        engine.swap(preset, cls, {key: preset.entry},
+                    lambda status, reason: self._on_swap_result(
+                        engine, preset, persist, startup, status, reason))
+        self._reconcile_modules()
+
+    def _on_swap_result(self, engine, preset, persist, startup, status, reason):
+        if self._quitting or status == "superseded":
+            return
+        if status == "committed":
+            if persist:
+                # The only place a preset choice is persisted.
+                self.store.set_user(engine.connector, 'preset', preset.id)
+        elif startup:
+            self._fallback(engine, preset.id)
+        self._reconcile_modules()
+        if self.ui is not None:
+            self.ui.on_swap_result(engine, preset, status, reason)
+
+    def _reconcile_modules(self):
+        if self.modules is not None and not self._quitting:
+            self.modules.reconcile()
+
+    def _active_capabilities(self):
+        return P.capabilities(P.union_needs(e.needs() for e in self.engines))
+
+    def select_path(self, engine, path):
+        """A file picked in the editor: resolve it off the main loop, then
+        load it. The latest pick per monitor wins."""
+        seq = self._select_seq.get(engine.connector, 0) + 1
+        self._select_seq[engine.connector] = seq
+        roots = self.preset_roots
+
+        def work():
+            try:
+                preset = P.resolve_id(P.id_for_path(path, roots), roots)
+            except Exception:
+                preset = None
+            GLib.idle_add(done, preset, priority=GLib.PRIORITY_DEFAULT)
+
+        def done(preset):
+            if self._quitting:
+                return GLib.SOURCE_REMOVE
+            if self._select_seq.get(engine.connector) != seq:
+                print(f"PRESET superseded stage=resolve conn={engine.connector}",
+                      file=sys.stderr)
+                return GLib.SOURCE_REMOVE
+            if preset is None:
+                print(f"PRESET rollback conn={engine.connector} id={P.file_id(path)} "
+                      f"to={engine.preset.id if engine.preset else 'none'} "
+                      "reason=not a loadable preset", file=sys.stderr)
+                if self.ui is not None:
+                    self.ui.on_swap_result(engine, None, "failed", "not a loadable preset")
+                return GLib.SOURCE_REMOVE
+            self.select_preset(engine, preset)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, name="mp-preset-resolve", daemon=True).start()
 
     def load_preset_to_monitor(self, mon_idx, file_path):
-        print(f"Engine: Routing {file_path} to Monitor {mon_idx}")
-        engine = self.engines[mon_idx]
-        conn = engine.connector
-        # Known gap until P5: the path is committed before the plugin loads.
-        if not self.store.set_user(conn, 'active_preset_path', file_path) \
-                and self.store.get_user(conn, 'active_preset_path') != file_path:
-            print(f"CONFIG preset path rejected, not loading: {file_path!r}", file=sys.stderr)
-            return
-        self._load_path(engine, file_path)
+        if 0 <= mon_idx < len(self.engines):
+            self.select_path(self.engines[mon_idx], file_path)
 
     def setup_tray(self):
 
@@ -235,8 +308,7 @@ class MintpaperApp:
 
         for engine in self.engines:
             try:
-                if engine.plugin:
-                    engine.plugin.teardown()
+                engine.shutdown()
                 engine.close()
                 engine.window.destroy()
             except Exception as e:
