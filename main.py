@@ -9,6 +9,8 @@ import signal
 import sys
 from pynput import mouse
 import psutil
+from pathlib import Path
+import fcntl
 
 from engine.window import MintpaperEngine
 from engine.display import sync_config
@@ -19,6 +21,34 @@ from ui.editor import MintpaperEditor
 
 
 class MintpaperApp:
+
+    # Global so the descriptor is not garbage collected.
+    _single_instance_fd = None
+
+    def enforce_single_instance():
+        """Acquires an exclusive, non blocking lock on a lockfile to ensure only one instance of Mintpaper Engine runs at a time. Releases automatically if the process crashes or exits."""
+        global _single_instance_fd
+
+        runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+        if runtime_dir:
+            lock_file = Path(runtime_dir) / "mintpaper.lock"
+        else:
+            lock_file = Path.home() / ".cache" / "mintpaper.lock"
+
+        try:
+            if not runtime_dir:
+                lock_file.parent.mkdir(parents=True, exist_ok=True)
+            _single_instance_fd = open(lock_file, "a")
+            fcntl.flock(_single_instance_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("MintpaperEngine is already running. Exiting.")
+            sys.exit(1)
+        except OSError as e:
+            if _single_instance_fd is not None:
+                _single_instance_fd.close()
+                _single_instance_fd = None
+            print(f"Warning: failed to acquire single-instance lock: {e}", file=sys.stderr)
+
     def __init__(self):
         self.config = sync_config()
         self.engines = []
@@ -185,5 +215,6 @@ class MintpaperApp:
         Gtk.main()
 
 if __name__ == "__main__":
+    MintpaperApp.enforce_single_instance()
     app = MintpaperApp()
     app.run()
