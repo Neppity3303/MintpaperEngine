@@ -86,6 +86,7 @@ def sync_config(config_path="config.json"):
             existing["geometry"] = hardware["geometry"]
             existing["isPrimary"] = hardware["isPrimary"]
             existing["orientation"] = hardware["orientation"]
+            existing["scale_factor"] = hardware["scale_factor"]
             updated_monitors.append(existing)
         else:
             # New monitor found! get_monitor_data already populated the defaults.

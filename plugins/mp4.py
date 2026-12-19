@@ -85,8 +85,24 @@ class Mp4Plugin(MintpaperPlugin):
             return
 
         if event_type == MintpaperEvents.SET_PAUSED:
-            self.player.pause = data.get('should_pause', False)
+            self._set_async('pause', bool(data.get('should_pause', False)))
         elif event_type == MintpaperEvents.SET_MUTED:
-            self.player.mute = data.get('should_mute', True)
+            self._set_async('mute', bool(data.get('should_mute', True)))
         elif event_type == "SET_VOLUME":
-            self.player.volume = data.get('volume', 50)
+            self._set_async('volume', data.get('volume', 50))
+
+    def _set_async(self, name, value):
+        """Set an mpv property without blocking the GTK main loop.
+        Assigning player.<prop> waits for mpv's core (measured 206 ms while
+        decoding 4K); the async 'set' command returns immediately."""
+        player = self.player
+        if player is None:
+            return
+        try:
+            if isinstance(value, bool):
+                value = 'yes' if value else 'no'
+            elif name == 'volume':
+                value = max(0, min(100, int(value)))
+            player.command_async('set', name, str(value))
+        except Exception as e:
+            print(f"Mintpaper: Mp4Plugin failed to set {name}: {e}")

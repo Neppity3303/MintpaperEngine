@@ -75,7 +75,7 @@ class WebviewPlugin(MintpaperPlugin):
         fps_limit = self.settings.get('fps_limit', 60)
         volume = self.settings.get('volume', 50)
         init_script = f"if(window.setFPS) {{ setFPS({fps_limit}); if(window.updateVolume) {{ updateVolume({volume}); }}}}"
-        GLib.timeout_add(1000, lambda: self.webview.run_javascript(init_script, None, None, None))
+        GLib.timeout_add(1000, self._run_js_idle, init_script)
 
         return True
 
@@ -99,10 +99,21 @@ class WebviewPlugin(MintpaperPlugin):
             self._on_mouse_move(data)
         elif event_type == "MOUSE_CLICK":
             self._on_mouse_click(data)
+        elif event_type == "MOUSE_LEAVE":
+            self._on_mouse_leave()
         elif event_type == "SYS_STATS":
             self._update_system_stats(data)
 
     # --- Internal Event Handlers ---
+
+    def _run_js_idle(self, script):
+        """Run page JS if the webview still exists. Called directly from
+        handle_event (already on the main thread; run_javascript is async) and
+        as the target of the delayed init timer, by which time the webview may
+        have been torn down."""
+        if self.webview:
+            self.webview.run_javascript(script, None, None, None)
+        return GLib.SOURCE_REMOVE
 
     def _set_paused(self, should_pause):
         # 1. Native WebKit Rendering Pause (if supported)
@@ -160,7 +171,7 @@ class WebviewPlugin(MintpaperPlugin):
 
     def _set_volume(self, volume):
         script = f"if(window.updateVolume) {{ updateVolume({volume}); }}"
-        GLib.idle_add(self.webview.run_javascript, script, None, None, None)
+        self._run_js_idle(script)
 
     def _on_mouse_move(self, data):
 
@@ -170,16 +181,21 @@ class WebviewPlugin(MintpaperPlugin):
         local_x = data.get('local_x', 0)
         local_y = data.get('local_y', 0)
         script = f"if(window.updateMouse) {{ window.updateMouse({local_x}, {local_y}); }}"
-        GLib.idle_add(self.webview.run_javascript, script, None, None, None)
+        self._run_js_idle(script)
 
     def _on_mouse_click(self, data):
-
-        if getattr(self, 'is_paused', False):
+        # Releases are always delivered so a pause can't leave a stuck button.
+        if getattr(self, 'is_paused', False) and data.get('clicked'):
             return
 
         val = "true" if data.get('clicked') else "false"
         script = f"if(window.updateClick) {{ window.updateClick({val}); }}"
-        GLib.idle_add(self.webview.run_javascript, script, None, None, None)
+        self._run_js_idle(script)
+
+    def _on_mouse_leave(self):
+        # Always delivered, even while paused, so hover state can't get stuck.
+        script = "if(window.mouseLeave) { window.mouseLeave(); }"
+        self._run_js_idle(script)
 
     def _update_system_stats(self, data):
         if getattr(self,'is_paused', False):
@@ -187,4 +203,4 @@ class WebviewPlugin(MintpaperPlugin):
 
         payload = json.dumps(data)
         script = f"if(window.updateStats) {{ window.updateStats({payload}); }}"
-        GLib.idle_add(self.webview.run_javascript, script, None, None, None)
+        self._run_js_idle(script)

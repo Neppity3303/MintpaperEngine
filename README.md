@@ -46,6 +46,11 @@ window.updateClick = (isPressed) => {
     // Logic for click-to-animate or interaction
 };
 
+// Optional: the cursor left this monitor (no more updateMouse calls until it returns)
+window.mouseLeave = () => {
+    // Reset hover/eye-tracking state
+};
+
 **Hardware Integration**
 
 Real-time system statistics are pushed to the wallpaper every 2 seconds. This allows for reactive elements based on PC performance.
@@ -55,7 +60,6 @@ window.updateStats = (stats) => {
     // Available data:
     // stats.cpu (Percentage)
     // stats.ram (Percentage)
-    // stats.disk (Percentage)
 };
 
 

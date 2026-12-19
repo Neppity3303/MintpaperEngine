@@ -14,6 +14,7 @@ import fcntl
 
 from engine.window import MintpaperEngine
 from engine.display import sync_config
+from engine.input import LatestValueSlot, PointerRouter
 from engine.tracker import MintpaperTracker
 from plugins.webview import WebviewPlugin
 from plugins.mp4 import Mp4Plugin
@@ -25,6 +26,10 @@ class MintpaperApp:
     # Global so the descriptor is not garbage collected.
     _single_instance_fd = None
 
+    # Pointer moves are coalesced to at most one dispatch per frame.
+    MOVE_FLUSH_MS = 16
+
+    @staticmethod
     def enforce_single_instance():
         """Acquires an exclusive, non blocking lock on a lockfile to ensure only one instance of Mintpaper Engine runs at a time. Releases automatically if the process crashes or exits."""
         global _single_instance_fd
@@ -78,11 +83,16 @@ class MintpaperApp:
 
             self.engines.append(engine)
 
+        # Event-driven occlusion tracking (libwnck); no polling timer.
         self.tracker = MintpaperTracker(self.engines)
+        self.tracker.start()
 
-        GLib.timeout_add(500, self.run_tracker)
-        
-        # NEW: Start the global mouse listener in a background thread
+        self._quitting = False
+
+        # Global mouse listener runs on its own thread; events are routed to
+        # the monitor under the cursor on the GTK main thread.
+        self.pointer_router = PointerRouter([engine.mon for engine in self.engines])
+        self._move_slot = LatestValueSlot()
         self.mouse_listener = mouse.Listener(on_move=self.on_mouse_move, on_click=self.on_mouse_click)
         self.mouse_listener.start()
 
@@ -92,6 +102,7 @@ class MintpaperApp:
         
         # Launch the temporary UI
         self.ui = MintpaperEditor(self)
+        self.tracker.add_own_window(self.ui)
         self.setup_tray()
 
 
@@ -151,38 +162,47 @@ class MintpaperApp:
         self.ui.show_all()
         self.ui.present()
 
-    # NEW: Capture global mouse movement
-    def on_mouse_move(self, x, y):
-        # Safely queue the event back onto the main GTK thread
-        GLib.idle_add(self._dispatch_mouse_events, x, y)
+    # --- Pointer input (pynput thread -> GTK main thread) ---
 
+    def on_mouse_move(self, x, y):
+        # pynput thread: keep only the newest position and schedule a single
+        # flush, so a burst of moves costs one dispatch per frame.
+        if self._move_slot.put((x, y)):
+            GLib.timeout_add(self.MOVE_FLUSH_MS, self._flush_mouse_move)
 
     def on_mouse_click(self, x, y, button, pressed):
         if button == mouse.Button.left:
-            GLib.idle_add(self._dispatch_mouse_click, x, y, pressed)
+            # Default priority, not idle: idle sources starve while the main
+            # loop is busy (e.g. a slow tracker cycle), so clicks would pile up
+            # and arrive in bursts seconds later.
+            GLib.idle_add(self._dispatch_mouse_click, x, y, pressed,
+                          priority=GLib.PRIORITY_DEFAULT)
+
+    def _flush_mouse_move(self):
+        if self._quitting:
+            return GLib.SOURCE_REMOVE
+        pos = self._move_slot.take()
+        if pos is not None:
+            self._dispatch_pointer_events(self.pointer_router.move(*pos))
+        return GLib.SOURCE_REMOVE
 
     def _dispatch_mouse_click(self, x, y, pressed):
-        for engine in self.engines:
-            geo = engine.mon.get('geometry')
+        if self._quitting:
+            return GLib.SOURCE_REMOVE
+        # Deliver any pending move first so the page sees the final cursor
+        # position before the click (moves are delayed up to one frame).
+        pos = self._move_slot.take()
+        if pos is not None:
+            self._dispatch_pointer_events(self.pointer_router.move(*pos))
+        self._dispatch_pointer_events(self.pointer_router.click(x, y, pressed))
+        return GLib.SOURCE_REMOVE
 
-            if (geo['x'] <= x <= geo['x'] + geo['w'] and geo['y'] <= y <= geo['y'] + geo['h']):
-                engine.handle_event("MOUSE_CLICK", {"clicked": pressed})
-
-            return False
-
-    # NEW: Translate coordinates and broadcast to the router
-    def _dispatch_mouse_events(self, x, y):
-        for engine in self.engines:
-            geo = engine.mon.get('geometry')
-            
-            # Translate global OS coordinates into local monitor coordinates
-            local_x = x - geo['x']
-            local_y = y - geo['y']
-            
-            engine.handle_event("MOUSE_MOVE", {"local_x": local_x, "local_y": local_y})
-        
-        # Returning False tells GLib.idle_add to run this exactly once per event
-        return False 
+    def _dispatch_pointer_events(self, events):
+        if self._quitting:
+            return
+        for idx, event_type, payload in events:
+            if 0 <= idx < len(self.engines):
+                self.engines[idx].handle_event(event_type, payload)
 
     def broadcast_stats(self):
         cpu = psutil.cpu_percent(interval=None)
@@ -192,26 +212,35 @@ class MintpaperApp:
             engine.handle_event("SYS_STATS", {"cpu": cpu, "ram": ram})
         return True
 
-    def run_tracker(self):
-        self.tracker.update()
-        return True
-
     def quit(self, *args):
-        # NEW: Cleanly stop the background mouse thread on exit
+        """Shut down cleanly. Safe to call more than once and from any GLib
+        callback (tray menu item or Unix signal source)."""
+        if self._quitting:
+            return GLib.SOURCE_REMOVE
+        self._quitting = True
+
         if hasattr(self, 'mouse_listener'):
             self.mouse_listener.stop()
-            
+
+        self.tracker.stop()
+
         for engine in self.engines:
-            if engine.plugin:
-                engine.plugin.teardown()
-            engine.window.destroy()
+            try:
+                if engine.plugin:
+                    engine.plugin.teardown()
+                engine.window.destroy()
+            except Exception as e:
+                print(f"Mintpaper: error tearing down engine: {e}", file=sys.stderr)
+
+        # Leave the main loop; run() returns and the process exits normally.
         Gtk.main_quit()
-        sys.exit(0)
+        return GLib.SOURCE_REMOVE
 
     def run(self):
-        signal.signal(signal.SIGINT, self.quit)
-        signal.signal(signal.SIGTERM, self.quit)
+        # Handle signals inside the GLib main loop instead of Python signal
+        # handlers, so shutdown never raises SystemExit mid-callback.
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self.quit)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.quit)
         Gtk.main()
 
 if __name__ == "__main__":

@@ -12,16 +12,16 @@ rm -f "$AUTOSTART_FILE"
 rm -f "$DIR_PATH/startup_error.log"
 
 echo "Step 2: Installing system dependencies..."
-# Added wmctrl and x11-utils because the Coma Tracker requires them for AABB occlusion math
+# The Coma Tracker uses libwnck (gir1.2-wnck-3.0) for event-driven occlusion tracking
 sudo apt update && sudo apt install -y \
     python3-gi \
     gir1.2-gtk-3.0 \
     gir1.2-webkit2-4.1 \
     gir1.2-ayatanaappindicator3-0.1 \
+    gir1.2-wnck-3.0 \
     mpv \
     libmpv-dev \
     python3-venv \
-    wmctrl \
     x11-utils
 
 echo "Step 3: Setting up Virtual Environment (with System Bridge)..."
