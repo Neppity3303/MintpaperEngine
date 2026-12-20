@@ -32,6 +32,11 @@ class MintpaperPlugin:
         """Called when the plugin is being destroyed (quit). Synchronous."""
         pass
 
+    def shown(self):
+        """Called on the main thread right after the engine made this
+        plugin's widget the visible one (commit). Must not block."""
+        pass
+
     def quiesce(self):
         """Go silent and still right away (async, non-blocking): called on the
         old plugin just before the new one's state is replayed."""

@@ -162,6 +162,10 @@ class MintpaperEngine:
         widget = getattr(plugin, "_mp_widget", None)
         if widget is not None:
             self.container.set_visible_child(widget)
+        try:
+            plugin.shown()
+        except Exception as e:
+            print(f"Mintpaper: shown() failed: {e!r}", file=sys.stderr)
         # Silence the old plugin before the new one gets its state replayed:
         # never two audible sources.
         if old is not None:

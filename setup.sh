@@ -45,7 +45,7 @@ fi
 export XDG_CURRENT_DESKTOP=Cinnamon
 
 LOG_FILE="$DIR/startup_error.log"
-echo "Mintpaper: Starting Engine (v27.01)..."
+echo "Mintpaper: Starting Engine (v27.01.1)..."
 
 PY="$DIR/venv/bin/python3"
 if [ ! -x "$PY" ] || ! "$PY" -c "import psutil, pynput, mpv" >/dev/null 2>&1; then

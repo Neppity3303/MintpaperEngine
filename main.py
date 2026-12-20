@@ -1,4 +1,8 @@
 import os
+# WebKitGTK's DMABUF renderer can't create a GBM/EGL display on some setups
+# (Mint 27 + NVIDIA: "Could not create GBM EGL display: EGL_NOT_INITIALIZED.
+# Aborting..."). Fall back to its shared-memory path unless the user chose.
+os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 import gi
 # Pin GTK 3 before anything imports gi.repository: newer PyGObject (Mint 27)
 # otherwise loads Gdk 4.0 for an unversioned import, and GTK 3 then fails.
