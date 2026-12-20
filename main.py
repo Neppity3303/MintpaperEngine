@@ -1,6 +1,9 @@
 import os
 import gi
+# Pin GTK 3 before anything imports gi.repository: newer PyGObject (Mint 27)
+# otherwise loads Gdk 4.0 for an unversioned import, and GTK 3 then fails.
 gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
 from gi.repository import Gdk, Gtk, GLib
 from gi.repository import AyatanaAppIndicator3 as AppIndicator
