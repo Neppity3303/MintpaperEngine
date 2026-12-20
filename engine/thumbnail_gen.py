@@ -25,6 +25,20 @@ FFMPEG_TIMEOUT_S = 8
 LRU_MAX = 48
 
 
+def opaque(pb):
+    """A copy of pb without an alpha channel, flattened onto black.
+
+    Page snapshots are RGBA. The older GdkPixbuf JPEG saver dropped alpha
+    silently; the glycin-based saver (Mint 27 and later) refuses RGBA."""
+    if not pb.get_has_alpha():
+        return pb
+    w, h = pb.get_width(), pb.get_height()
+    out = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, w, h)
+    out.fill(0x000000ff)
+    pb.composite(out, 0, 0, w, h, 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 255)
+    return out
+
+
 class ThumbnailService:
     def __init__(self, cache_dir=None, log=None):
         self._dir = cache_dir or T.cache_dir()
@@ -275,7 +289,7 @@ class ThumbnailService:
                                         GdkPixbuf.InterpType.BILINEAR)
             self._seq += 1
             tmp = dst.with_name(f"{dst.stem}.{os.getpid()}.{self._seq}.tmp.jpg")
-            small.savev(str(tmp), "jpeg", ["quality"], ["85"])
+            opaque(small).savev(str(tmp), "jpeg", ["quality"], ["85"])
             os.replace(tmp, dst)
             self._prune()
             return True

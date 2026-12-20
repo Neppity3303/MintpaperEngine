@@ -20,6 +20,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, WebKit2
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from engine import presets as P  # noqa: E402
+from engine.thumbnail_gen import opaque  # noqa: E402
 
 
 def capture(preset_dir: Path, wait: float, done, js=None):
@@ -43,7 +44,7 @@ def capture(preset_dir: Path, wait: float, done, js=None):
         px = pb.get_pixels()
         colours = len({px[i:i + 3] for i in range(0, len(px) - 3, 3 * 101)})
         out = preset_dir / "poster.jpg"
-        pb.scale_simple(640, 360, GdkPixbuf.InterpType.BILINEAR).savev(
+        opaque(pb.scale_simple(640, 360, GdkPixbuf.InterpType.BILINEAR)).savev(
             str(out), "jpeg", ["quality"], ["85"])
         warn = "  WARNING: looks blank" if colours < 4 else ""
         print(f"{out}: {out.stat().st_size} bytes, {colours} sampled colours{warn}")
