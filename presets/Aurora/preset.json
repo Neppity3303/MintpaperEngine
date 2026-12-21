@@ -1,0 +1,12 @@
+{
+  "name": "Aurora",
+  "type": "webview",
+  "entry": "index.html",
+  "readme": "README.md",
+  "needs": [],
+  "audio": false,
+  "author": "Mintpaper",
+  "version": "1.0",
+  "description": "Slow glowing aurora ribbons over a starry night sky.",
+  "tags": ["animated", "night"]
+}
