@@ -24,3 +24,9 @@ startup_error.log
 .DS_Store
 *.swp
 startup_error.log
+
+# --- Presets that stay on my pc ---
+presets/Frieren/
+presets/Frieren-continued/
+presets/mintgirl/
+presets/circle/music.mp3
