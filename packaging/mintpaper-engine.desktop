@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mintpaper Engine
+Comment=Interactive and video wallpapers
+Exec=mintpaper-engine
+Icon=mintpaper-engine
+Terminal=false
+Categories=Utility;

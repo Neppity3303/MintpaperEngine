@@ -1,0 +1,4 @@
+# Presets that ship in the .deb. Anything not listed here stays out.
+circle
+digital_clock
+Aurora

@@ -6,6 +6,13 @@ APP_NAME="MintpaperEngine"
 DESKTOP_FILE="$HOME/.local/share/applications/mintpaper.desktop"
 AUTOSTART_FILE="$HOME/.config/autostart/mintpaper.desktop"
 
+# ./setup.sh --remove-shortcuts: only delete the menu and autostart entries
+if [ "$1" = "--remove-shortcuts" ]; then
+    rm -f "$DESKTOP_FILE" "$AUTOSTART_FILE"
+    echo "Removed the Mintpaper menu and autostart shortcuts."
+    exit 0
+fi
+
 echo "Step 1: Cleaning up old environment and logs..."
 rm -f "$DESKTOP_FILE"
 rm -f "$AUTOSTART_FILE"
@@ -31,41 +38,12 @@ python3 -m venv --system-site-packages venv
 source venv/bin/activate
 pip install psutil pynput python-mpv python-xlib
 
-echo "Step 4: Creating the robust launch wrapper..."
-# Replaced the old generation block with our dynamic, terminal-friendly launch script
-# Note the quotes around 'EOF', which stops bash from evaluating variables during creation
-cat << 'EOF' > "$DIR_PATH/launch.sh"
-#!/bin/bash
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$DIR" || { echo "Mintpaper: Failed to resolve directory"; exit 1; }
-
-if [ -z "$DISPLAY" ]; then
-    export DISPLAY=:0
-fi
-export XDG_CURRENT_DESKTOP=Cinnamon
-
-LOG_FILE="$DIR/startup_error.log"
-echo "Mintpaper: Starting Engine (v27.01.1)..."
-
-PY="$DIR/venv/bin/python3"
-if [ ! -x "$PY" ] || ! "$PY" -c "import psutil, pynput, mpv" >/dev/null 2>&1; then
-    {
-        echo "Mintpaper: Python virtual environment is missing or outdated."
-        echo "Mintpaper: This usually happens after a Linux Mint upgrade changes the system Python version."
-        echo "Mintpaper: Rebuild it by running ./setup.sh in $DIR, then start Mintpaper again."
-    } | tee -a "$LOG_FILE" >&2
-    exit 1
-fi
-
-# Write to log and terminal simultaneously for easy debugging
-"$PY" "$DIR/main.py" 2>&1 | tee "$LOG_FILE"
-EOF
-
+echo "Step 4: Making the launcher runnable..."
 chmod +x "$DIR_PATH/launch.sh"
 chmod +x "$DIR_PATH/main.py"
 
 echo "Step 5: Generating the Start Menu & Autostart shortcuts..."
-ICON_PATH="$DIR_PATH/presets/circle/icon.png"
+ICON_PATH="$DIR_PATH/assets/mpe.png"
 if [ ! -f "$ICON_PATH" ]; then
     ICON_VALUE="preferences-desktop-wallpaper"
 else

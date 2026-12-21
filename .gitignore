@@ -30,3 +30,6 @@ presets/Frieren/
 presets/Frieren-continued/
 presets/mintgirl/
 presets/circle/music.mp3
+
+# --- Built packages ---
+dist/

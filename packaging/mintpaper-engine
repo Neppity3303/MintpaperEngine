@@ -1,0 +1,34 @@
+#!/bin/bash
+# /usr/bin/mintpaper-engine: starts the installed Mintpaper.
+APP="${MINTPAPER_APP_DIR:-/usr/share/mintpaper-engine}"
+PY=/usr/bin/python3
+
+export DISPLAY="${DISPLAY:-:0}"
+export XDG_CURRENT_DESKTOP=Cinnamon
+
+# The app folder is read-only, so the log lives in the user's state folder.
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/mintpaper"
+LOG="$LOG_DIR/mintpaper.log"
+if mkdir -p "$LOG_DIR" 2>/dev/null && touch "$LOG" 2>/dev/null; then
+    # Appends, so opening Mintpaper twice doesn't wipe the running one's log.
+    if [ "$(stat -c %s "$LOG")" -gt 1000000 ]; then
+        mv -f "$LOG" "$LOG.1"
+    fi
+    if [ -t 2 ]; then
+        exec > >(tee -a "$LOG") 2>&1
+    else
+        exec >> "$LOG" 2>&1
+    fi
+fi
+
+echo "Mintpaper: Starting Engine (v$(cat "$APP/VERSION" 2>/dev/null)) $(date '+%F %T')"
+
+# -s: ignore pip packages in the user's home, use the ones apt installed.
+if ! "$PY" -s -c "import gi, mpv, psutil, pynput, Xlib"; then
+    HINT="Something it needs is missing. Try: sudo apt install --reinstall mintpaper-engine python3-mpv python3-pynput python3-psutil python3-xlib"
+    echo "Mintpaper: $HINT"
+    command -v notify-send >/dev/null && notify-send "Mintpaper can't start" "$HINT"
+    exit 1
+fi
+
+exec "$PY" -s "$APP/main.py"

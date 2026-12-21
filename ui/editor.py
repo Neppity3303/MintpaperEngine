@@ -13,7 +13,9 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import GLib, Gtk, Pango
 
 from engine.editor_logic import badge_for
+from engine.version import APP_DIR
 from ui.controls import ControlsPanel
+from ui.general_panel import GeneralPanel
 from ui.modules_panel import ModulesPanel
 from ui.monitor_map import MonitorMap
 from ui.preset_sidebar import PresetSidebar
@@ -32,6 +34,10 @@ class MintpaperEditor(Gtk.Window):
         self.set_default_size(1100, 760)
         self.set_size_request(820, 560)
         self.set_border_width(8)
+        try:
+            self.set_icon_from_file(str(APP_DIR / "assets" / "mpe.png"))
+        except GLib.Error:
+            pass
         self.connect("delete-event", self.on_delete_event)
 
         self._opened = False
@@ -45,6 +51,9 @@ class MintpaperEditor(Gtk.Window):
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add(root)
+
+        self.general = GeneralPanel()
+        root.pack_start(self.general.notice, False, False, 0)
 
         # --- top: monitor map + sidebar toggle ---
         top = Gtk.Box(spacing=8)
@@ -121,6 +130,9 @@ class MintpaperEditor(Gtk.Window):
         adv_sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         adv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=8)
         adv_sw.add(adv)
+        gexp = Gtk.Expander(label="General", expanded=True)
+        gexp.add(self.general)
+        adv.pack_start(gexp, False, False, 0)
         self.modules_panel = None
         if getattr(app_ref, "modules", None) is not None:
             self.modules_panel = ModulesPanel(app_ref.modules)
@@ -143,6 +155,7 @@ class MintpaperEditor(Gtk.Window):
             self._opened = True
             self.show_all()
             self.sidebar.refresh()
+        self.general.refresh()
         self._refresh_all()
         self.present()
 
@@ -152,6 +165,7 @@ class MintpaperEditor(Gtk.Window):
 
     def shutdown(self):
         """Quit: stop sampling (terminates any in-flight nvidia-smi)."""
+        self.general.close()
         self.usage_panel.stop()
         self.controls.unbind()
         self.sidebar.shutdown()
@@ -253,6 +267,7 @@ class MintpaperEditor(Gtk.Window):
 
     def _on_info_closed(self, bar, _resp):
         self._last_result.pop(self.selected, None)
+        self.app_ref.missing_presets.pop(self.selected, None)
         self._refresh_status()
 
     # --- refresh --------------------------------------------------------------
@@ -353,7 +368,19 @@ class MintpaperEditor(Gtk.Window):
             self.spinner.hide()
         if status == "failed" and engine is not None:
             kept = engine.preset.name if engine.preset else "nothing"
+            self.infobar.set_message_type(Gtk.MessageType.ERROR)
             self.info_label.set_text(f"Couldn't load {name}: {reason}. Kept {kept}.")
+            self.infobar.show()
+        elif self.selected in self.app_ref.missing_presets and engine is not None:
+            pid = self.app_ref.missing_presets[self.selected]
+            name = os.path.basename(pid.partition(":")[2]) or pid
+            folder = next((r.path for r in self.app_ref.preset_roots if r.kind == "user"), "")
+            self.infobar.set_message_type(Gtk.MessageType.INFO)
+            self.info_label.set_text(
+                f"Your saved wallpaper \"{name}\" isn't installed or can't be read"
+                + (", so this is the default one. " if engine.preset else ". ") +
+                f"Your choice is kept. If you still have it, copy its folder into {folder} "
+                "and pick it from the list.")
             self.infobar.show()
         else:
             self.infobar.hide()

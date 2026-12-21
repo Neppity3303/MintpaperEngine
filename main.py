@@ -24,12 +24,14 @@ from engine.config import (backup_file, config_paths, existing_backup, load_conf
                            needs_backup, prepare_config, to_engine_monitors)
 from engine.state import StateStore
 from engine.config_writer import ConfigWriter
+from engine import autostart
 from engine import presets as P
 from engine.modules import build_modules
 from engine.modules.registry import ModuleContext, ModuleRegistry
 from engine.session import detect_session
 from engine.thumbnail_gen import ThumbnailService
 from engine.tracker import MintpaperTracker
+from engine.version import INSTALL_KIND
 from plugins.webview import WebviewPlugin
 from plugins.mp4 import Mp4Plugin
 from ui.editor import MintpaperEditor
@@ -77,6 +79,8 @@ class MintpaperApp:
         self.modules = None
         self.ui = None
         self._select_seq = {}
+        # connector -> saved preset id that is not installed (config keeps it)
+        self.missing_presets = {}
 
         # Engines exist before any preset loads, so the module needs
         # provider sees every engine from the first reconcile.
@@ -107,6 +111,7 @@ class MintpaperApp:
         self.ui = MintpaperEditor(self)
         self.tracker.add_own_window(self.ui)
         self.setup_tray()
+        self._first_run()
 
 
     def _load_config(self):
@@ -163,6 +168,7 @@ class MintpaperApp:
         if preset is None:
             print(f"PRESET rollback conn={engine.connector} id={pid} to=none "
                   "reason=preset not found", file=sys.stderr)
+            self.missing_presets[engine.connector] = str(pid)
             self._fallback(engine, pid)
             return
         self.select_preset(engine, preset, persist=True, startup=True)
@@ -189,6 +195,7 @@ class MintpaperApp:
             if persist:
                 # The only place a preset choice is persisted.
                 self.store.set_user(engine.connector, 'preset', preset.id)
+                self.missing_presets.pop(engine.connector, None)
         elif startup:
             self._fallback(engine, preset.id)
         self._reconcile_modules()
@@ -237,7 +244,7 @@ class MintpaperApp:
 
     def setup_tray(self):
 
-        icon_path = os.path.abspath("assets/mpe.png")
+        icon_path = os.path.join(P.repo_dir(), "assets", "mpe.png")
         self.indicator= AppIndicator.Indicator.new(
             "mintpaper-engine",
             icon_path,
@@ -264,6 +271,27 @@ class MintpaperApp:
         self.ui.open()
 
     # --- Modules ---
+
+    def _first_run(self):
+        """A fresh package install shows only a wallpaper and a tray icon, so
+        open the editor until its start-at-login question is answered."""
+        if INSTALL_KIND != "deb":
+            return
+
+        def work():
+            try:
+                ask = not autostart.status().decided
+            except Exception:
+                ask = False
+            if ask:
+                GLib.idle_add(show, priority=GLib.PRIORITY_DEFAULT)
+
+        def show():
+            if not self._quitting:
+                self.ui.open()
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, name="mp-first-run", daemon=True).start()
 
     def _module_context(self, log):
         def idle(fn, *a):
