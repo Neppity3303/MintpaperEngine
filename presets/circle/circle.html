@@ -46,24 +46,6 @@
             transform: translate(-50%, -50%) scale(1.4);
         }
 
-        #audio-zone {
-            position: absolute;
-            bottom: 40px;
-            right: 40px;
-            width: 200px;
-            height: 80px;
-            background: rgba(0, 255, 204, 0.1);
-            border: 2px solid #00ffcc;
-            border-radius: 10px;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            text-align: center;
-            font-weight: bold;
-            z-index: 100;
-            transition: all 0.3s ease;
-        }
-
         .dashboard {
             position: absolute;
             top: 30px;
@@ -87,89 +69,28 @@
     </div>
 
     <div id="follower"></div>
-    <div id="audio-zone">AUDIO: OFF</div>
-
-    <audio id="bg-music" src="music.mp3" loop preload="auto"></audio>
 
     <script>
         const follower = document.getElementById('follower');
-        const audioZone = document.getElementById('audio-zone');
-        const audio = document.getElementById('bg-music');
         const cpuEl = document.getElementById('cpu');
         const ramEl = document.getElementById('ram');
 
-        let lastX = 0;
-        let lastY = 0;
-
         // Mouse Bridge
         window.updateMouse = (x, y) => {
-            lastX = x; 
-            lastY = y;
-            
             requestAnimationFrame(() => {
                 follower.style.left = x + 'px';
                 follower.style.top = y + 'px';
             });
-
-            // Manual Hover Detection for Button
-            const rect = audioZone.getBoundingClientRect();
-            if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-                audioZone.style.background = "rgba(0, 255, 204, 0.4)";
-            } else {
-                audioZone.style.background = "rgba(0, 255, 204, 0.1)";
-            }
         };
 
         // Click Bridge
         window.updateClick = (isDown) => {
             if (isDown) {
                 follower.classList.add('active');
-                
-                const rect = audioZone.getBoundingClientRect();
-                if (lastX >= rect.left && lastX <= rect.right && lastY >= rect.top && lastY <= rect.bottom) {
-                    toggleAudio();
-                }
             } else {
                 follower.classList.remove('active');
             }
         };
-
-        function toggleAudio() {
-            if (audio.paused) {
-                audio.play().then(() => {
-                    audioZone.innerHTML = "AUDIO: ON";
-                    audioZone.style.boxShadow = "0 0 15px #00ffcc";
-                }).catch(e => {
-                    console.error("Audio block:", e);
-                    audioZone.innerHTML = "ERR: CLICK AGAIN";
-                });
-            } else {
-                audio.pause();
-                audioZone.innerHTML = "AUDIO: OFF";
-                audioZone.style.boxShadow = "none";
-            }
-        }
-
-        // Volume Bridge (Fixed scaling for HTML5 Audio)
-        window.updateVolume = function(value){
-            console.log("Setting volume to ", value);
-            
-            // Convert 0-100 scale from Python to 0.0-1.0 scale for HTML5
-            const scaledVolume = Math.max(0, Math.min(100, value)) / 100;
-            
-            const audio = document.querySelector('audio');
-            if (audio) {
-                audio.volume = scaledVolume;
-            }
-            const video = document.querySelector('video');
-            if (video) {
-                video.volume = scaledVolume;
-            }
-
-            if (window.myAudioObject) {
-                window.myAudioObject.volume = scaledVolume;
-            }
-        }
 
         // Stats Bridge
         window.updateStats = (data) => {

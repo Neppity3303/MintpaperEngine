@@ -7,13 +7,12 @@
     "mouse",
     "stats"
   ],
-  "audio": true,
+  "audio": false,
   "author": "Mintpaper",
   "version": "1.0",
   "description": "An interactive ring that follows the pointer, reacts to clicks and shows CPU and RAM use.",
   "tags": [
     "interactive",
-    "stats",
-    "audio"
+    "stats"
   ]
 }
