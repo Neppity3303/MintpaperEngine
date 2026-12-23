@@ -9,21 +9,24 @@ import threading
 from engine import nvidia
 from engine.modules.registry import EngineModule
 
+STAT_KEYS = ("gpu", "vram", "gpu_temp", "vram_used", "vram_total")
+
 
 class GpuStatsModule(EngineModule):
     id = "gpu_stats"
     title = "GPU stats"
-    description = ("Sends GPU and video-memory use to wallpapers (NVIDIA only). "
-                   "Runs nvidia-smi every 2 s.")
+    description = ("Sends GPU use, video memory and temperature to wallpapers "
+                   "(NVIDIA only). Runs nvidia-smi every 2 s.")
     cost = "high"
     sessions = frozenset({"x11"})
-    provides = frozenset({"SYS_STATS.gpu", "SYS_STATS.vram"})
+    provides = frozenset({"SYS_STATS.gpu", "SYS_STATS.vram", "SYS_STATS.gpu_temp",
+                          "SYS_STATS.vram_used", "SYS_STATS.vram_total"})
     requires = frozenset({"sys_stats"})
     default_enabled = False
     INTERVAL_S = 2.0
     TIMEOUT_S = 1.5
     MAX_STRIKES = 3
-    ARGS = ("--query-gpu=utilization.gpu,memory.used,memory.total",
+    ARGS = ("--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
             "--format=csv,noheader,nounits")
 
     def __init__(self, runner=None):
@@ -63,8 +66,8 @@ class GpuStatsModule(EngineModule):
             except Exception:
                 pass
         if self._ctx is not None:
-            self._ctx.stats_extra.pop("gpu", None)
-            self._ctx.stats_extra.pop("vram", None)
+            for key in STAT_KEYS:
+                self._ctx.stats_extra.pop(key, None)
 
     def _set_proc(self, proc):
         with self._lock:
@@ -101,11 +104,8 @@ class GpuStatsModule(EngineModule):
         if gen != self._gen:
             return False
         extra = self._ctx.stats_extra
-        if summary is None:
-            extra.pop("gpu", None)
-            extra.pop("vram", None)
-        else:
-            extra.pop("gpu", None)
-            extra.pop("vram", None)
+        for key in STAT_KEYS:
+            extra.pop(key, None)
+        if summary is not None:
             extra.update(summary)
         return False

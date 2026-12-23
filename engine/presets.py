@@ -36,7 +36,8 @@ META_KEYS = ("author", "version", "description")
 LEGACY_DIR_ALIASES = {"Frieren(cont)": "Frieren-continued"}
 
 _STATS_CAPS = frozenset({"SYS_STATS.cpu", "SYS_STATS.ram", "SYS_STATS.ram_total"})
-_GPU_CAPS = frozenset({"SYS_STATS.gpu", "SYS_STATS.vram"})
+_GPU_CAPS = frozenset({"SYS_STATS.gpu", "SYS_STATS.vram", "SYS_STATS.gpu_temp",
+                       "SYS_STATS.vram_used", "SYS_STATS.vram_total"})
 
 
 @dataclass(frozen=True)
