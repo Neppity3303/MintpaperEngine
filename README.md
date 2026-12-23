@@ -101,11 +101,14 @@ window.mouseLeave = () => {};
 
 // Every 2 seconds
 window.updateStats = (stats) => {
-  stats.cpu;        // CPU use, percent
-  stats.ram;        // RAM use, percent
-  stats.ram_total;  // total RAM, bytes
-  stats.gpu;        // GPU use, percent (NVIDIA; turn on "GPU stats" in Advanced)
-  stats.vram;       // video memory use, percent (same)
+  stats.cpu;         // CPU use, percent
+  stats.ram;         // RAM use, percent
+  stats.ram_total;   // total RAM, bytes
+  stats.gpu;         // GPU use, percent (NVIDIA; turn on "GPU stats" in Advanced)
+  stats.vram;        // video memory use, percent (same)
+  stats.gpu_temp;    // GPU temperature, °C (same, when nvidia-smi reports it)
+  stats.vram_used;   // video memory used, MB (same, when reported)
+  stats.vram_total;  // total video memory, MB (same, when reported)
 };
 
 // The FPS limit from the editor changed

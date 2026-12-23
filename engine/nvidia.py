@@ -138,11 +138,14 @@ class GpuInfo:
     util: float | None
     used_mib: float | None
     total_mib: float | None
+    temp_c: float | None = None
 
 
 def parse_gpu_query(text: str) -> list:
-    """Parse ``--query-gpu=utilization.gpu,memory.used,memory.total
-    --format=csv,noheader,nounits`` (one line per GPU)."""
+    """Parse ``--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu
+    --format=csv,noheader,nounits`` (one line per GPU).
+
+    A missing fourth column (older queries) leaves ``temp_c`` as None."""
     out = []
     for line in (text or "").splitlines():
         if not line.strip():
@@ -150,18 +153,27 @@ def parse_gpu_query(text: str) -> list:
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 3:
             continue
-        out.append(GpuInfo(*(_num(p) for p in parts[:3])))
+        vals = [_num(p) for p in parts[:4]]
+        while len(vals) < 4:
+            vals.append(None)
+        out.append(GpuInfo(*vals))
     return out
 
 
 def summarize_gpu_query(infos) -> dict:
-    """{'gpu': max util %, 'vram': used/total %} over GPUs with data."""
+    """{'gpu': max util %, 'vram': used/total %, 'gpu_temp': max temp C,
+    'vram_used' / 'vram_total': MiB summed} over GPUs with data."""
     utils = [g.util for g in infos if g.util is not None]
     used = sum(g.used_mib for g in infos if g.used_mib is not None and g.total_mib)
     total = sum(g.total_mib for g in infos if g.used_mib is not None and g.total_mib)
+    temps = [g.temp_c for g in infos if g.temp_c is not None]
     out = {}
     if utils:
         out["gpu"] = float(max(utils))
     if total:
         out["vram"] = round(100.0 * used / total, 1)
+        out["vram_used"] = round(used)
+        out["vram_total"] = round(total)
+    if temps:
+        out["gpu_temp"] = float(max(temps))
     return out
